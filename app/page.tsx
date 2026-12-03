@@ -18,7 +18,8 @@ async function SessionGate({ searchParams }: { searchParams: SearchParams }) {
   const requested = Number(typeof params.c === "string" ? params.c : NaN);
   let loaded: LoadedConversation = { conversationId: null, messages: [] };
   let databaseNotice = "";
-  const fresh = params.nowa !== undefined; // ?nowa=1: pusta, nowa rozmowa
+  const hasRequested = Number.isInteger(requested) && requested > 0;
+  const fresh = params.nowa !== undefined && !hasRequested; // ?nowa=1: pusta, nowa rozmowa
   if (!isDatabaseConfigured()) {
     databaseNotice = DATABASE_MISSING;
   } else if (!fresh) {

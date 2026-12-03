@@ -152,7 +152,13 @@ function Message({ message }: { message: AgentMessage }) {
   const uniqueSources = sources.filter((s) => !seen.has(s.url) && seen.add(s.url));
   const steps = isAssistant ? stepList(message) : [];
   const results = isAssistant ? toolResults(message) : [];
-  const knowledge = isAssistant ? knowledgeSources(message) : [];
+  const found = isAssistant ? knowledgeSources(message) : [];
+  // Źródłem są tylko dokumenty wymienione przez agenta w linii „📎 Źródło: …”.
+  // Bez tej linii (np. „Nie mam tej informacji w bazie wiedzy”) pokazujemy fragmenty jako sprawdzone, nie jako źródło.
+  const answerText = message.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+  const citedLine = answerText.match(/Źródło:\s*(.+)/)?.[1] ?? "";
+  const knowledge = citedLine ? found.filter((hit) => citedLine.includes(hit.tytul)) : [];
+  const checkedOnly = !citedLine ? found : [];
   const meta = message.metadata;
 
   return (
@@ -240,6 +246,21 @@ function Message({ message }: { message: AgentMessage }) {
             <span>Nie zdążyłem niczego ustalić. Zadaj prostsze pytanie albo podziel zadanie na części.</span>
           )}
         </div>
+      )}
+
+      {checkedOnly.length > 0 && (
+        <details className={styles.sources}>
+          <summary className={styles.small}>
+            Sprawdzone fragmenty bazy wiedzy: {checkedOnly.length} (żaden nie zawierał odpowiedzi, więc nie są źródłem)
+          </summary>
+          <ul>
+            {checkedOnly.map((hit, i) => (
+              <li key={i} className={styles.small}>
+                {hit.tytul} · podobieństwo {Math.round(hit.podobienstwo * 100)}%: {hit.tresc}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {knowledge.length > 0 && (
@@ -361,6 +382,7 @@ export function Chat({
         // Numer rozmowy w adresie: po F5 wraca ta sama rozmowa.
         const url = new URL(window.location.href);
         url.searchParams.set("c", String(id));
+        url.searchParams.delete("nowa");
         window.history.replaceState(null, "", url);
       }
     },
