@@ -138,7 +138,6 @@ async function Summary({ miasto, data, karty }: { miasto: string; data: string; 
         "Korzystaj tylko z tych danych, niczego nie wymyślaj. Jeśli jakiegoś źródła brakuje, powiedz wprost, którego. " +
         "Nie używaj Markdown ani myślników.",
       prompt: `Podróż: ${miasto}, ${data}.\n\n${dane}`,
-      timeout: 20_000,
     });
     return <p>{text.trim() || "Agent nie przygotował podsumowania. Kliknij „Odśwież”."}</p>;
   } catch (error) {
