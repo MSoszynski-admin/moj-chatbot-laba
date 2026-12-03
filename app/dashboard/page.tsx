@@ -141,7 +141,8 @@ async function Summary({ miasto, data, karty }: { miasto: string; data: string; 
       timeout: 20_000,
     });
     return <p>{text.trim() || "Agent nie przygotował podsumowania. Kliknij „Odśwież”."}</p>;
-  } catch {
+  } catch (error) {
+    console.error("Podsumowanie dashboardu nie powstało:", error);
     return <p className={styles.waiting}>Agent nie odpowiedział, podsumowanie jest teraz niedostępne. Karty powyżej są aktualne.</p>;
   }
 }
