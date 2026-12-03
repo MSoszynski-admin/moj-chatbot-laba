@@ -8,8 +8,8 @@ import {
   type FileUIPart,
   type UIMessage,
 } from "ai";
-import { useEffect, useRef, useState } from "react";
-import type { AgentMetadata, ImageResult } from "@/lib/agent-tools";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentMetadata, ImageResult, KnowledgeHit } from "@/lib/agent-tools";
 import styles from "./page.module.css";
 
 type AgentMessage = UIMessage<AgentMetadata>;
@@ -19,7 +19,16 @@ const TOOL_LABELS: Record<string, string> = {
   wyszukiwanie: "🔎 wyszukiwanie",
   generujObraz: "🎨 generujObraz",
   cenaWWalucie: "💱 cenaWWalucie",
-  aktualnyCzas: "🕒 aktualnyCzas",
+  pogoda: "🌦️ pogoda",
+  waluty: "💶 waluty",
+  swieta: "📅 swieta",
+  wikipedia: "📖 wikipedia",
+  kalkulator: "🧮 kalkulator",
+  czas: "🕒 czas",
+  notatki: "📝 notatki",
+  diagnostyka: "🩺 diagnostyka",
+  zapiszProfil: "👤 zapiszProfil",
+  searchKnowledge: "📚 baza wiedzy",
 };
 
 const ALLOWED_IMAGES = ["image/jpeg", "image/png", "image/webp"];
@@ -28,21 +37,67 @@ const MAX_SIDE = 1600; // zdjęcie zmniejszamy w przeglądarce, żeby zmieścił
 
 // Wygenerowanych obrazów nie odsyłamy z powrotem na serwer: są duże,
 // a modelowi wystarczy informacja, że obraz powstał.
-const transport = new DefaultChatTransport<AgentMessage>({
-  api: "/api/chat",
-  prepareSendMessagesRequest: ({ messages }) => ({
-    body: {
-      messages: messages.map((message) => ({
-        ...message,
-        parts: message.parts.map((part) =>
-          part.type === "tool-generujObraz" && part.state === "output-available"
-            ? { ...part, output: { model: (part.output as ImageResult).model } }
-            : part,
-        ),
-      })),
-    },
-  }),
-});
+function slimMessages(messages: AgentMessage[]) {
+  return messages.map((message) => ({
+    ...message,
+    parts: message.parts.map((part) =>
+      part.type === "tool-generujObraz" && part.state === "output-available"
+        ? { ...part, output: { model: (part.output as ImageResult).model } }
+        : part,
+    ),
+  }));
+}
+
+type ToolOutput = { opis?: string; blad?: string };
+
+/** Kroki agenta po kolei: numer kroku i narzędzia użyte w tym kroku. */
+function stepList(message: AgentMessage): { step: number; tools: string[] }[] {
+  const steps: { step: number; tools: string[] }[] = [];
+  let step = 0;
+  for (const part of message.parts) {
+    if (part.type === "step-start") {
+      step += 1;
+      continue;
+    }
+    if (!isToolUIPart(part)) continue;
+    const name = getToolName(part);
+    const current = steps.at(-1);
+    if (current && current.step === Math.max(step, 1)) current.tools.push(name);
+    else steps.push({ step: Math.max(step, 1), tools: [name] });
+  }
+  return steps;
+}
+
+/** Wyniki narzędzi: krótki opis albo błąd (do komunikatu o limicie i do listy błędów). */
+function toolResults(message: AgentMessage) {
+  const results: { name: string; text: string; error: boolean }[] = [];
+  for (const part of message.parts) {
+    if (!isToolUIPart(part)) continue;
+    const name = getToolName(part);
+    if (part.state === "output-error") {
+      results.push({ name, text: "narzędzie nie odpowiedziało w czasie albo zgłosiło błąd", error: true });
+    } else if (part.state === "output-available") {
+      const output = part.output as ToolOutput;
+      if (output?.blad) results.push({ name, text: output.blad, error: true });
+      else if (output?.opis) results.push({ name, text: output.opis, error: false });
+    }
+  }
+  return results;
+}
+
+/** Fragmenty bazy wiedzy powyżej progu, które posłużyły za źródło. */
+function knowledgeSources(message: AgentMessage): KnowledgeHit[] {
+  const hits: KnowledgeHit[] = [];
+  for (const part of message.parts) {
+    if (part.type === "tool-searchKnowledge" && part.state === "output-available") {
+      const fragments = (part.output as { fragmenty?: KnowledgeHit[] }).fragmenty ?? [];
+      for (const hit of fragments) {
+        if (!hit.ponizejProgu && !hits.some((h) => h.tresc === hit.tresc)) hits.push(hit);
+      }
+    }
+  }
+  return hits;
+}
 
 function usedTools(message: AgentMessage): string[] {
   const names: string[] = [];
@@ -95,6 +150,10 @@ function Message({ message }: { message: AgentMessage }) {
   ];
   const seen = new Set<string>();
   const uniqueSources = sources.filter((s) => !seen.has(s.url) && seen.add(s.url));
+  const steps = isAssistant ? stepList(message) : [];
+  const results = isAssistant ? toolResults(message) : [];
+  const knowledge = isAssistant ? knowledgeSources(message) : [];
+  const meta = message.metadata;
 
   return (
     <div className={isAssistant ? styles.assistant : styles.user}>
@@ -103,6 +162,18 @@ function Message({ message }: { message: AgentMessage }) {
           {tools.map((name) => (
             <span key={name} className={styles.label}>
               {TOOL_LABELS[name] ?? `🛠️ ${name}`}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {steps.length > 1 && (
+        <div className={styles.steps}>
+          Kroki:{" "}
+          {steps.map((s, i) => (
+            <span key={s.step}>
+              {i > 0 && " → "}
+              {s.step}. {s.tools.join(", ")}
             </span>
           ))}
         </div>
@@ -133,18 +204,59 @@ function Message({ message }: { message: AgentMessage }) {
             </p>
           );
         }
-        if (isToolUIPart(part) && part.state === "output-error") {
-          return (
-            <p key={index} className={styles.error}>
-              Narzędzie {getToolName(part)} nie zadziałało.
-            </p>
-          );
-        }
         return null;
       })}
 
-      {message.metadata?.stoppedAtLimit && (
-        <p className={styles.small}>Przerwałem po 5 krokach.</p>
+      {results.some((r) => r.error) && !meta?.stoppedAtLimit && (
+        <ul className={styles.toolErrors}>
+          {results
+            .filter((r) => r.error)
+            .map((r, i) => (
+              <li key={i}>
+                ⚠️ {r.name}: {r.text}
+              </li>
+            ))}
+        </ul>
+      )}
+
+      {meta?.stoppedAtLimit && (
+        <div className={styles.limit}>
+          <strong>
+            Zatrzymałem się po {meta.steps ?? meta.stepLimit} krokach (limit: {meta.stepLimit} kroków albo 16 wywołań
+            narzędzi).
+          </strong>
+          {results.length > 0 ? (
+            <>
+              <span>Co udało się ustalić:</span>
+              <ul>
+                {results.map((r, i) => (
+                  <li key={i}>
+                    {r.name}: {r.text}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <span>Nie zdążyłem niczego ustalić. Zadaj prostsze pytanie albo podziel zadanie na części.</span>
+          )}
+        </div>
+      )}
+
+      {knowledge.length > 0 && (
+        <div className={styles.sources}>
+          <strong>Źródła z bazy wiedzy</strong>
+          <ul>
+            {knowledge.map((hit, i) => (
+              <li key={i}>
+                📎 {hit.tytul} · podobieństwo {Math.round(hit.podobienstwo * 100)}%
+                <details>
+                  <summary>Pokaż fragment</summary>
+                  <blockquote className={styles.fragment}>{hit.tresc}</blockquote>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {uniqueSources.length > 0 && (
@@ -165,8 +277,17 @@ function Message({ message }: { message: AgentMessage }) {
         </div>
       )}
 
-      {isAssistant && message.metadata?.model && (
-        <div className={styles.small}>model: {message.metadata.model}</div>
+      {isAssistant && meta?.model && (
+        <div className={styles.small}>
+          model: {meta.model}
+          {meta.steps !== undefined && (
+            <>
+              {" "}
+              · kroki: {meta.steps} · wywołania narzędzi: {meta.toolCalls ?? 0}
+              {meta.durationMs !== undefined && <> · czas: {(meta.durationMs / 1000).toFixed(1)} s</>}
+            </>
+          )}
+        </div>
       )}
     </div>
   );
@@ -198,8 +319,62 @@ function shrinkImage(file: File): Promise<string> {
   });
 }
 
-export function Chat() {
-  const { messages, sendMessage, status, error } = useChat<AgentMessage>({ transport });
+export function Chat({
+  initialMessages = [],
+  initialConversationId = null,
+  databaseNotice = "",
+}: {
+  initialMessages?: AgentMessage[];
+  initialConversationId?: number | null;
+  databaseNotice?: string;
+}) {
+  const conversationRef = useRef<number | null>(initialConversationId);
+  const [conversationId, setConversationId] = useState<number | null>(initialConversationId);
+
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport<AgentMessage>({
+        api: "/api/chat",
+        prepareSendMessagesRequest: ({ messages }) => {
+          // ?limit=2 w adresie zmniejsza limit kroków (tylko do pokazania hamulca).
+          const limit = Number(new URLSearchParams(window.location.search).get("limit"));
+          return {
+            body: {
+              messages: slimMessages(messages),
+              conversationId: conversationRef.current,
+              stepLimit: Number.isInteger(limit) && limit > 0 ? limit : undefined,
+            },
+          };
+        },
+      }),
+    [],
+  );
+
+  const { messages, sendMessage, setMessages, status, error, stop } = useChat<AgentMessage>({
+    transport,
+    messages: initialMessages,
+    onFinish: ({ message }) => {
+      const id = message.metadata?.conversationId;
+      if (typeof id === "number" && id !== conversationRef.current) {
+        conversationRef.current = id;
+        setConversationId(id);
+        // Numer rozmowy w adresie: po F5 wraca ta sama rozmowa.
+        const url = new URL(window.location.href);
+        url.searchParams.set("c", String(id));
+        window.history.replaceState(null, "", url);
+      }
+    },
+  });
+
+  function newConversation() {
+    if (isBusy) return;
+    conversationRef.current = null;
+    setConversationId(null);
+    setMessages([]);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("c");
+    window.history.replaceState(null, "", url);
+  }
   const [input, setInput] = useState("");
   const [photo, setPhoto] = useState<FileUIPart | null>(null);
   const [photoError, setPhotoError] = useState("");
@@ -238,6 +413,19 @@ export function Chat() {
 
   return (
     <>
+      <div className={styles.chatBar}>
+        <span className={styles.small}>
+          {conversationId ? `Rozmowa nr ${conversationId} (zapisana w bazie)` : "Nowa rozmowa"}
+        </span>
+        <button type="button" className={styles.ghost} onClick={newConversation} disabled={isBusy}>
+          Nowa rozmowa
+        </button>
+      </div>
+      {databaseNotice && (
+        <p className={styles.error} role="status">
+          {databaseNotice}
+        </p>
+      )}
       <section
         ref={messagesRef}
         className={styles.messages}
@@ -312,9 +500,15 @@ export function Chat() {
         >
           Dodaj zdjęcie
         </button>
-        <button className={styles.send} type="submit" disabled={!canSend}>
-          Wyślij
-        </button>
+        {isBusy ? (
+          <button className={styles.send} type="button" onClick={() => stop()}>
+            Stop
+          </button>
+        ) : (
+          <button className={styles.send} type="submit" disabled={!canSend}>
+            Wyślij
+          </button>
+        )}
       </form>
     </>
   );

@@ -357,3 +357,168 @@
     flex-basis: 100%;
   }
 }
+
+/* ---------- Lekcje 4 do 6: nawigacja, kroki agenta, źródła z bazy wiedzy, podstrony ---------- */
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-right: auto;
+  font-size: 14px;
+}
+
+.nav a {
+  color: inherit;
+}
+
+.chatBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.steps {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  font-size: 13px;
+  background: #8881;
+  border-radius: 8px;
+}
+
+.toolErrors {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #b42318;
+}
+
+.limit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+  border: 1px solid #d97706;
+  border-radius: 8px;
+}
+
+.limit ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.fragment {
+  margin: 4px 0 6px;
+  padding: 6px 10px;
+  white-space: pre-wrap;
+  border-left: 3px solid #8886;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  font-family: var(--font-geist-sans);
+}
+
+.page header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.formColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid #8884;
+  border-radius: 12px;
+}
+
+.card h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.value {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.status {
+  align-self: flex-start;
+  padding: 1px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: #16a34a22;
+}
+
+.statusBad {
+  align-self: flex-start;
+  padding: 1px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: #b4231822;
+  color: #b42318;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid #8884;
+  border-radius: 10px;
+}
+
+.list a {
+  color: inherit;
+  font-weight: 600;
+}

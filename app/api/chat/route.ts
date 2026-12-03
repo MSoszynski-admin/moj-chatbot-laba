@@ -9,24 +9,32 @@ import {
   type UIMessage,
 } from "ai";
 import { hasSession } from "@/lib/session";
+import { conversationExists, createConversation, messageText, saveExchange } from "@/lib/conversations";
+import { searchChunks } from "@/lib/knowledge";
+import { loadProfile, profileInstructions, saveProfile, type Profile } from "@/lib/profile";
+import { isDatabaseConfigured } from "@/lib/supabase";
 import { CHAT_SYSTEM_PROMPT } from "@/lib/studio-nova";
 import { describeProviderError } from "@/lib/provider-errors";
 import {
   DEFAULT_AGENT_MODEL,
   IMAGE_MODEL_ID,
   MAX_STEPS,
+  MAX_TOOL_CALLS,
+  TASK_TIMEOUT_MS,
   TOOL_INSTRUCTIONS,
+  TOOL_TIMEOUT_MS,
   createAgentTools,
   type AgentMetadata,
 } from "@/lib/agent-tools";
 
-// Wyszukiwanie i generowanie obrazu trwają dłużej niż zwykła odpowiedź.
+// Wyszukiwanie, generowanie obrazu i zadania wielokrokowe trwają dłużej niż zwykła odpowiedź.
 export const maxDuration = 60;
 
 const ALLOWED_IMAGES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_IMAGE_DATA_URL = 4_000_000; // ok. 3 MB pliku po zakodowaniu base64
 
 export async function POST(req: Request) {
+  const startedAt = Date.now();
   // 1. Najpierw sesja. Bez niej nie dotykamy modelu.
   if (!(await hasSession())) {
     return new Response("Sesja wygasła. Odśwież stronę i wpisz hasło.", {
@@ -85,25 +93,70 @@ export async function POST(req: Request) {
     return new Response("Wiadomość nie może być pusta.", { status: 400 });
   }
 
+  // Limit kroków: domyślnie MAX_STEPS. Do pokazania hamulca można go tylko zmniejszyć (np. ?limit=2 w adresie czatu).
+  const requestedLimit = Number(body?.stepLimit);
+  const stepLimit =
+    Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit < MAX_STEPS ? requestedLimit : MAX_STEPS;
+
+  // 2. Baza: profil użytkownika i numer rozmowy. Gdy baza nie działa, czat odpowiada dalej, tylko bez pamięci.
+  const userText = messageText(lastMessage);
+  const database = isDatabaseConfigured();
+  let profile: Profile | null = null;
+  let conversationId: number | undefined;
+  if (database) {
+    try {
+      profile = await loadProfile();
+    } catch (error) {
+      console.error("Nie udało się wczytać profilu:", error);
+    }
+    try {
+      const fromClient = Number(body?.conversationId);
+      if (Number.isInteger(fromClient) && fromClient > 0 && (await conversationExists(fromClient))) {
+        conversationId = fromClient;
+      } else if (userText) {
+        conversationId = await createConversation(userText);
+      }
+    } catch (error) {
+      console.error("Nie udało się ustalić rozmowy:", error);
+    }
+  }
+
   const openrouter = createOpenRouter({ apiKey });
   const tools = createAgentTools({
     openrouter,
     searchModel: openrouter.chat(modelId),
     imageModel: openrouter.imageModel(IMAGE_MODEL_ID),
+    modelId,
+    stepLimit,
+    database: database ? { searchKnowledge: searchChunks, saveProfile } : {},
   });
 
-  // 2. Model może wykonać kilka kroków: użyć narzędzia, przeczytać wynik, odpowiedzieć.
+  // 3. Pętla ReAct: model myśli, używa narzędzia, czyta wynik i decyduje, co dalej.
+  //    Hamulce: limit kroków, limit wywołań narzędzi, limit czasu zadania i pojedynczego narzędzia.
   const result = streamText({
     model: openrouter.chat(modelId),
-    instructions: `${CHAT_SYSTEM_PROMPT}\n\n${TOOL_INSTRUCTIONS}`,
+    instructions: `${CHAT_SYSTEM_PROMPT}\n\n${TOOL_INSTRUCTIONS}\n\n${profileInstructions(profile)}`,
     messages: await convertToModelMessages(messages, { tools, ignoreIncompleteToolCalls: true }),
     tools,
-    stopWhen: isStepCount(MAX_STEPS),
+    stopWhen: [
+      isStepCount(stepLimit),
+      ({ steps }) => steps.reduce((sum, step) => sum + step.toolCalls.length, 0) >= MAX_TOOL_CALLS,
+    ],
+    timeout: {
+      totalMs: TASK_TIMEOUT_MS,
+      toolMs: TOOL_TIMEOUT_MS,
+      // Wyszukiwanie i obraz to osobne wywołania modelu, potrzebują więcej czasu.
+      tools: { wyszukiwanieMs: 30_000, generujObrazMs: 45_000 },
+    },
   });
 
-  let steps = 0;
+  // Odpowiedź ma powstać do końca (i zapisać się w bazie), nawet gdy ktoś w trakcie odświeży stronę.
+  result.consumeStream();
 
-  // 3. Odpowiedź na żywo, razem ze źródłami i informacją o modelu.
+  let steps = 0;
+  let toolCalls = 0;
+
+  // 4. Odpowiedź na żywo, razem ze źródłami i informacjami o przebiegu zadania.
   return createUIMessageStreamResponse({
     stream: toUIMessageStream<typeof tools, UIMessage<AgentMetadata>>({
       stream: result.stream,
@@ -111,20 +164,37 @@ export async function POST(req: Request) {
       sendSources: true,
       onError: describeProviderError,
       messageMetadata: ({ part }) => {
+        if (part.type === "start") return { conversationId, stepLimit };
+        if (part.type === "tool-call") toolCalls += 1;
         if (part.type === "finish-step") {
           steps += 1;
           return { model: part.response.modelId };
         }
         if (part.type === "finish") {
           return {
+            conversationId,
+            steps,
+            toolCalls,
+            stepLimit,
+            durationMs: Date.now() - startedAt,
             fetchedAt: new Date().toLocaleString("pl-PL", {
               timeZone: "Europe/Warsaw",
               dateStyle: "short",
               timeStyle: "short",
             }),
-            // Ostatni krok zakończył się prośbą o narzędzie, czyli zabrakło kroków.
-            stoppedAtLimit: steps >= MAX_STEPS && part.finishReason === "tool-calls",
+            // Ostatni krok zakończył się prośbą o narzędzie, czyli zabrakło kroków albo wywołań.
+            stoppedAtLimit: part.finishReason === "tool-calls",
           };
+        }
+      },
+      // 5. Zapis do bazy: raz, po zakończeniu całej odpowiedzi.
+      onEnd: async ({ responseMessage }) => {
+        if (!conversationId || !userText) return;
+        const assistantText = messageText(responseMessage) || "(agent nie odpowiedział tekstem)";
+        try {
+          await saveExchange(conversationId, userText, assistantText);
+        } catch (error) {
+          console.error("Nie udało się zapisać wiadomości:", error);
         }
       },
     }),

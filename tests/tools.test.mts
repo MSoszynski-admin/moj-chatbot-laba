@@ -1,4 +1,4 @@
-// Testy narzędzi agenta (lekcja 3, Zadanie 3).
+// Testy narzędzi agenta (lekcje 3 do 6).
 // Bez prawdziwych modeli i bez internetu: model, obrazy i NBP są zastąpione atrapami.
 // Uruchom: npm run test:tools
 
@@ -8,6 +8,9 @@ import { generateText, isStepCount } from "ai";
 import { MockImageModelV4, MockLanguageModelV4 } from "ai/test";
 import {
   CONSULTATION_PRICE_PLN,
+  MAX_STEPS,
+  MAX_TOOL_CALLS,
+  TOOL_NAMES,
   createAgentTools,
   createImage,
   fetchNbpRate,
@@ -161,9 +164,24 @@ await test("generujObraz: do modelu wraca krótki tekst, nie plik", async () => 
 });
 
 // 2. Agent: wybór narzędzia i obsługa błędu w jednej pętli
-async function runAgent(model: MockLanguageModelV4, fetchImpl: typeof fetch, image = imageOk(), search = searchModel()) {
-  const tools = createAgentTools({ openrouter, searchModel: search, imageModel: image, fetchImpl });
-  return generateText({ model, tools, prompt: "test", stopWhen: isStepCount(5) });
+async function runAgent(
+  model: MockLanguageModelV4,
+  fetchImpl: typeof fetch,
+  image = imageOk(),
+  search = searchModel(),
+  database: Parameters<typeof createAgentTools>[0]["database"] = {},
+) {
+  const tools = createAgentTools({ openrouter, searchModel: search, imageModel: image, fetchImpl, database });
+  // Te same hamulce co w app/api/chat/route.ts: limit kroków i limit wywołań narzędzi.
+  return generateText({
+    model,
+    tools,
+    prompt: "test",
+    stopWhen: [
+      isStepCount(MAX_STEPS),
+      ({ steps }) => steps.reduce((sum, step) => sum + step.toolCalls.length, 0) >= MAX_TOOL_CALLS,
+    ],
+  });
 }
 
 await test("agent: pytanie o cenę w euro uruchamia cenaWWalucie i kończy odpowiedzią", async () => {
@@ -210,14 +228,63 @@ await test("agent: model obrazów nie działa, agent dostaje komunikat zamiast w
   const out = r.steps.flatMap((s) => s.toolResults)[0]?.output as { error?: string };
   assert.match(out.error ?? "", /Nie udało się wygenerować obrazu/);
 });
-await test("agent: limit 5 kroków zatrzymuje pętlę", async () => {
-  const model = scriptedModel([{ toolName: "aktualnyCzas", input: {} }]); // model w kółko woła narzędzie
+await test("agent: limit 6 kroków zatrzymuje pętlę", async () => {
+  const model = scriptedModel([{ toolName: "kalkulator", input: { dzialanie: "dodaj", a: 1, b: 1 } }]); // model w kółko woła narzędzie
   const r = await runAgent(model, nbpOk);
-  assert.equal(r.steps.length, 5);
+  assert.equal(r.steps.length, MAX_STEPS);
+  assert.equal(r.finishReason, "tool-calls"); // po tym aplikacja pokazuje „Zatrzymałem się po 6 krokach”
 });
-await test("agent: cztery narzędzia w jednym zestawie", () => {
+await test("agent: komplet narzędzi (8 z lekcji 4 + wcześniejsze + pamięć + baza wiedzy)", () => {
   const tools = createAgentTools({ openrouter, searchModel: searchModel(), imageModel: imageOk() });
-  assert.deepEqual(Object.keys(tools).sort(), ["aktualnyCzas", "cenaWWalucie", "generujObraz", "wyszukiwanie"]);
+  assert.deepEqual(Object.keys(tools).sort(), [...TOOL_NAMES].sort());
+  for (const name of ["pogoda", "waluty", "swieta", "wikipedia", "kalkulator", "czas", "notatki", "diagnostyka"]) {
+    assert.ok(name in tools, name);
+  }
+});
+await test("ReAct: kurs z kroku 1 trafia do kalkulatora w kroku 2, wynik do notatki w kroku 3", async () => {
+  const nbpEur: typeof fetch = async () =>
+    new Response(JSON.stringify({ currency: "euro", rates: [{ effectiveDate: "2026-12-03", mid: 4.25 }] }), { status: 200 });
+  const r = await runAgent(
+    scriptedModel([
+      { toolName: "waluty", input: { waluta: "EUR" } },
+      { toolName: "kalkulator", input: { dzialanie: "podziel", a: 1500, b: 4.25 } },
+      { toolName: "notatki", input: { akcja: "zapisz", tresc: "1500 zł = 352.94 EUR" } },
+      { text: "Gotowe." },
+    ]),
+    nbpEur,
+  );
+  const results = r.steps.flatMap((s) => s.toolResults);
+  assert.deepEqual(results.map((x) => x.toolName), ["waluty", "kalkulator", "notatki"]);
+  assert.equal((results[1]?.output as { wynik?: number }).wynik, 352.94117647);
+});
+await test("searchKnowledge: bez bazy zwraca błąd, z bazą oddziela fragmenty poniżej progu", async () => {
+  const bez = await runAgent(
+    scriptedModel([{ toolName: "searchKnowledge", input: { pytanie: "cena logo" } }, { text: "x" }]),
+    nbpOk,
+  );
+  assert.match((bez.steps[0].toolResults[0]?.output as { blad?: string }).blad ?? "", /Baza danych nie jest podłączona/);
+  const z = await runAgent(
+    scriptedModel([{ toolName: "searchKnowledge", input: { pytanie: "telefon" } }, { text: "x" }]),
+    nbpOk,
+    imageOk(),
+    searchModel(),
+    { searchKnowledge: async () => [{ tytul: "FAQ", tresc: "...", podobienstwo: 0.2, ponizejProgu: true }] },
+  );
+  assert.match((z.steps[0].toolResults[0]?.output as { opis?: string }).opis ?? "", /nie ma odpowiedzi/);
+});
+await test("zapiszProfil: łączy imię i preferencje w jednym zapisie", async () => {
+  let saved: unknown;
+  await runAgent(
+    scriptedModel([
+      { toolName: "zapiszProfil", input: { imie: "Ada", preferencje: [{ nazwa: "Miasto", wartosc: "Toruń" }] } },
+      { text: "Zapamiętałem." },
+    ]),
+    nbpOk,
+    imageOk(),
+    searchModel(),
+    { saveProfile: async (imie, pref) => void (saved = { imie, pref }) },
+  );
+  assert.deepEqual(saved, { imie: "Ada", pref: { miasto: "Toruń" } });
 });
 await test("agent: wyszukiwanie i obraz w jednym zadaniu, źródła zostają w wyniku", async () => {
   const r = await runAgent(

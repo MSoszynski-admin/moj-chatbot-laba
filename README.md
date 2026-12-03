@@ -1,36 +1,30 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Mój chatbot (kurs LABA: agenci AI, edycja 2)
 
-## Getting Started
+Asystent fikcyjnej firmy Studio Nova. Next.js 16, AI SDK 7, OpenRouter, Supabase (Postgres + pgvector).
+Wersja online: https://moj-chatbot-laba-pi.vercel.app (dostęp na hasło).
 
-First, run the development server:
+## Co potrafi agent
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+| Lekcja | Funkcja | Gdzie w kodzie |
+|---|---|---|
+| 3 | wyszukiwanie w internecie ze źródłami, obraz (Nano Banana 2), zdjęcia (Vision), cena w walucie | `lib/agent-tools.ts` |
+| 4 | osiem narzędzi: pogoda (Open-Meteo), waluty (NBP), swieta (Nager.Date), wikipedia, kalkulator, czas, notatki, diagnostyka | `lib/agent-tools.ts`, `lib/sources.ts` |
+| 4 | pętla ReAct z hamulcami: 6 kroków, 16 wywołań narzędzi, 55 s na zadanie, 10 s na narzędzie; lista kroków i licznik pod odpowiedzią | `app/api/chat/route.ts`, `app/chat.tsx` |
+| 4 | asystent podróży `/dashboard`: pięć kart z pięciu źródeł z godziną pobrania, stan OK albo Brak danych, podsumowanie agenta | `app/dashboard/page.tsx`, `lib/trip.ts` |
+| 5 | rozmowy w Supabase (przetrwają F5), `/history` z listą i ponownym otwarciem rozmowy, przycisk Nowa rozmowa | `lib/conversations.ts`, `app/history/page.tsx` |
+| 5 | profil użytkownika (`user_profiles`: imię i preferencje JSONB), narzędzie `zapiszProfil`, profil dołączany do instrukcji | `lib/profile.ts` |
+| 6 | baza wiedzy RAG: `/upload` dzieli tekst na akapity, tworzy embeddingi i zapisuje w pgvector; `searchKnowledge` szuka po znaczeniu | `lib/knowledge.ts`, `app/upload/` |
+| 6 | odpowiedź z linią „📎 Źródło”, lista źródeł z podobieństwem i przyciskiem Pokaż fragment, odmowa przy pytaniu spoza bazy | `lib/agent-tools.ts`, `app/chat.tsx` |
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Schemat bazy: `supabase/schema.sql` (RLS włączony, bez polityk; dostęp ma tylko serwer kluczem secret).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Uruchomienie lokalne
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. `npm install`
+2. Skopiuj `.env.example` jako `.env.local` i uzupełnij wartości (plik nie trafia na GitHub).
+3. W Supabase uruchom `supabase/schema.sql` w SQL Editor.
+4. `npm run dev` i otwórz http://localhost:3000
 
-## Learn More
+Testy bez internetu i bez prawdziwych modeli: `npm run test:tools`, `npm run test:analysis`.
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Pokazanie hamulca pętli: dopisz `?limit=2` do adresu czatu (limit można tylko zmniejszyć).

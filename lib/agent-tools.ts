@@ -1,13 +1,27 @@
-// Narzędzia agenta Studio Nova (lekcja 3 LABA, Zadanie 3).
+// Narzędzia agenta Studio Nova (lekcje 3 do 6 LABA).
 // Model sam wybiera narzędzie na podstawie opisu (description).
-// Każde narzędzie kończy się albo wynikiem, albo czytelnym komunikatem błędu,
-// więc awaria jednego narzędzia nie wywraca całej rozmowy.
+// Każde narzędzie kończy się albo wynikiem, albo czytelnym komunikatem błędu
+// (pole "blad"), więc awaria jednego narzędzia nie wywraca całej rozmowy.
+// Funkcje pobierające dane z darmowych API są w lib/sources.ts.
 
 import type { OpenRouterProvider } from "@openrouter/ai-sdk-provider";
 import { generateImage, generateText, isStepCount, tool, type ImageModel, type LanguageModel } from "ai";
 import { z } from "zod";
+import {
+  pobierzCzas,
+  pobierzKurs,
+  pobierzPogode,
+  pobierzSwieta,
+  pobierzWikipedie,
+  policz,
+  teraz,
+} from "./sources";
 
-export const MAX_STEPS = 5;
+// Hamulce pętli ReAct (lekcja 4).
+export const MAX_STEPS = 6; // najwyżej tyle kroków modelu na jedno zadanie
+export const MAX_TOOL_CALLS = 16; // najwyżej tyle wywołań narzędzi na jedno zadanie
+export const TASK_TIMEOUT_MS = 55_000; // całe zadanie (funkcja na Vercel ma limit 60 s)
+export const TOOL_TIMEOUT_MS = 10_000; // pojedyncze narzędzie czeka na API najwyżej 10 s
 export const MAX_IMAGE_PROMPT = 500;
 
 /** Model rozmowy agenta. Wyszukiwanie Google ("native") działa z modelami Gemini. */
@@ -26,8 +40,24 @@ export type ImageResult = {
 export type AgentMetadata = {
   model?: string; // model, który faktycznie odpowiedział (z odpowiedzi API)
   fetchedAt?: string; // data i godzina odpowiedzi, pokazywana przy źródłach
-  stoppedAtLimit?: boolean; // agent doszedł do limitu kroków
+  steps?: number; // ile kroków modelu wykonał agent
+  toolCalls?: number; // ile razy agent wywołał narzędzia
+  durationMs?: number; // ile trwało całe zadanie
+  stepLimit?: number; // limit kroków użyty w tym zadaniu
+  stoppedAtLimit?: boolean; // agent doszedł do limitu kroków albo wywołań narzędzi
+  conversationId?: number; // numer rozmowy w bazie, do której należy ta odpowiedź
 };
+
+/** Fragment bazy wiedzy zwracany przez searchKnowledge. */
+export type KnowledgeHit = { tytul: string; tresc: string; podobienstwo: number; ponizejProgu: boolean };
+
+/** Operacje na bazie danych. Podaje je endpoint; w testach ich nie ma (narzędzie zwraca wtedy błąd). */
+export type AgentDatabase = {
+  searchKnowledge?: (pytanie: string) => Promise<KnowledgeHit[]>;
+  saveProfile?: (imie: string | undefined, preferencje: Record<string, string>) => Promise<unknown>;
+};
+
+const NO_DATABASE = "Baza danych nie jest podłączona, więc tego nie sprawdzę ani nie zapiszę.";
 
 /** Cena konsultacji z informacji firmy (Studio Nova, lekcja 2). */
 export const CONSULTATION_PRICE_PLN = 150;
@@ -113,8 +143,11 @@ export function createAgentTools(options: {
   searchModel: LanguageModel;
   imageModel: ImageModel;
   fetchImpl?: typeof fetch;
+  database?: AgentDatabase;
+  modelId?: string;
+  stepLimit?: number;
 }) {
-  const { openrouter, searchModel, imageModel, fetchImpl = fetch } = options;
+  const { openrouter, searchModel, imageModel, fetchImpl = fetch, database = {} } = options;
 
   return {
     // 1. Wyszukiwanie w internecie. Osobne wywołanie modelu z wyszukiwaniem Google
@@ -175,8 +208,8 @@ export function createAgentTools(options: {
     cenaWWalucie: tool({
       description:
         "Przelicza cenę konsultacji Studio Nova (150 zł brutto) albo podaną kwotę w złotych na walutę obcą " +
-        "według średniego kursu NBP z tabeli A. Użyj, gdy klient pyta o cenę w euro, dolarach lub innej walucie " +
-        "albo o aktualny kurs waluty. Nie podawaj kursu z pamięci.",
+        "według średniego kursu NBP z tabeli A. Użyj, gdy klient pyta o cenę konsultacji w euro, dolarach lub innej walucie. " +
+        "Do samego kursu waluty użyj narzędzia waluty. Nie podawaj kursu z pamięci.",
       inputSchema: z.object({
         waluta: z
           .string()
@@ -207,31 +240,276 @@ export function createAgentTools(options: {
       },
     }),
 
-    // 4. Własne narzędzie: bieżąca data i godzina.
-    aktualnyCzas: tool({
+    // ---------- Osiem narzędzi z lekcji 4 ----------
+
+    // 5. pogoda: Open-Meteo (geokodowanie nazwy miasta + prognoza), bez klucza.
+    pogoda: tool({
       description:
-        "Zwraca dzisiejszą datę, dzień tygodnia i godzinę w Polsce (Europe/Warsaw). Użyj, gdy odpowiedź zależy " +
-        "od bieżącej daty: „dziś”, „jutro”, „za ile dni”, „który dziś dzień”. Nie zgaduj daty z pamięci.",
+        "Prognoza pogody dla miasta na wybrany dzień (dziś i do 16 dni naprzód): temperatura, opady, wiatr. Źródło: Open-Meteo. " +
+        "Użyj zawsze, gdy ktoś pyta o pogodę. Gdy pytanie brzmi „jutro” albo „w sobotę”, najpierw sprawdź dzisiejszą datę " +
+        "narzędziem czas. Jeśli miasto nie istnieje, powiedz to i nie wymyślaj prognozy.",
+      inputSchema: z.object({
+        miasto: z.string().min(1).max(80).describe("Nazwa miasta, np. Lizbona"),
+        data: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "Data w formacie RRRR-MM-DD")
+          .optional()
+          .describe("Dzień prognozy w formacie RRRR-MM-DD. Bez tego pola: dziś."),
+      }),
+      execute: async ({ miasto, data }) => pobierzPogode(miasto, data),
+    }),
+
+    // 6. waluty: średni kurs NBP i przeliczenie kwoty w walucie obcej na złote.
+    waluty: tool({
+      description:
+        "Aktualny średni kurs waluty obcej wobec złotego z NBP (tabela A) oraz przeliczenie kwoty w tej walucie na złote. " +
+        "Użyj przy pytaniach o kursy walut i ceny w obcej walucie. Wynik zawiera datę kursu (NBP publikuje kursy w dni robocze). " +
+        "Żeby przeliczyć złote na walutę obcą, weź kurs stąd i podziel kwotę narzędziem kalkulator.",
+      inputSchema: z.object({
+        waluta: z.string().regex(/^[A-Za-z]{3}$/).describe("Trzyliterowy kod waluty, np. EUR, USD, GBP, CHF"),
+        kwota: z.number().positive().max(1_000_000_000).optional().describe("Kwota w walucie obcej do przeliczenia na złote"),
+      }),
+      execute: async ({ waluta, kwota }) => pobierzKurs(waluta, kwota),
+    }),
+
+    // 7. swieta: Nager.Date, bez klucza.
+    swieta: tool({
+      description:
+        "Lista dni wolnych od pracy (świąt państwowych) w podanym kraju i roku. Źródło: Nager.Date. " +
+        "Użyj przy planowaniu terminów, podróży i spotkań oraz przy pytaniach, czy dany dzień jest wolny.",
+      inputSchema: z.object({
+        kodKraju: z.string().regex(/^[A-Za-z]{2}$/).describe("Dwuliterowy kod kraju ISO, np. PL, PT, DE, IT"),
+        rok: z.number().int().min(1975).max(2075).describe("Rok, np. 2026"),
+      }),
+      execute: async ({ kodKraju, rok }) => pobierzSwieta(kodKraju, rok),
+    }),
+
+    // 8. wikipedia: streszczenie hasła z polskiej Wikipedii i link.
+    wikipedia: tool({
+      description:
+        "Krótkie streszczenie hasła z polskiej Wikipedii i link do artykułu. Użyj, gdy potrzebujesz wiedzy " +
+        "encyklopedycznej o miejscu, osobie, pojęciu lub wydarzeniu. Podaj link w odpowiedzi.",
+      inputSchema: z.object({
+        haslo: z.string().min(1).max(120).describe("Hasło do wyszukania, np. Lizbona"),
+      }),
+      execute: async ({ haslo }) => pobierzWikipedie(haslo),
+    }),
+
+    // 9. kalkulator: działanie na dwóch liczbach, bez wykonywania wpisanego kodu.
+    kalkulator: tool({
+      description:
+        "Dokładne działanie na dwóch liczbach: dodawanie, odejmowanie, mnożenie albo dzielenie. Użyj zawsze, gdy trzeba " +
+        "coś policzyć; nie licz w pamięci. Przy dłuższych rachunkach wywołaj kilka razy, podając wynik poprzedniego " +
+        "działania jako liczbę w następnym.",
+      inputSchema: z.object({
+        dzialanie: z.enum(["dodaj", "odejmij", "pomnoz", "podziel"]).describe("Rodzaj działania"),
+        a: z.number().describe("Pierwsza liczba"),
+        b: z.number().describe("Druga liczba"),
+      }),
+      execute: async ({ dzialanie, a, b }) => policz(dzialanie, a, b),
+    }),
+
+    // 10. czas: data i godzina w strefie czasowej (zastępuje aktualnyCzas z lekcji 3).
+    czas: tool({
+      description:
+        "Aktualna data, dzień tygodnia i godzina w podanej strefie czasowej (domyślnie Polska) oraz różnica względem Polski. " +
+        "Użyj zawsze, gdy odpowiedź zależy od bieżącej daty lub godziny: „dziś”, „jutro”, „za ile dni”, „która godzina w…”. " +
+        "Nie zgaduj daty z pamięci.",
+      inputSchema: z.object({
+        strefa: z
+          .string()
+          .max(60)
+          .optional()
+          .describe("Strefa czasowa w postaci Kontynent/Miasto, np. Europe/Lisbon. Bez tego pola: Europe/Warsaw."),
+      }),
+      execute: async ({ strefa }) => pobierzCzas(strefa || "Europe/Warsaw"),
+    }),
+
+    // 11. notatki: w pamięci serwera (znikają po restarcie funkcji).
+    notatki: tool({
+      description:
+        "Notatnik użytkownika. Akcja „zapisz” dodaje notatkę, akcja „pokaz” zwraca wszystkie zapisane notatki. " +
+        "Użyj, gdy ktoś prosi o zanotowanie, zapisanie wyniku albo pokazanie notatek.",
+      inputSchema: z.object({
+        akcja: z.enum(["zapisz", "pokaz"]).describe("zapisz: dodaj notatkę, pokaz: pokaż wszystkie"),
+        tresc: z.string().max(500).optional().describe("Treść notatki (wymagana przy akcji zapisz)"),
+      }),
+      execute: async ({ akcja, tresc }) => {
+        if (akcja === "zapisz") {
+          const tekst = tresc?.trim();
+          if (!tekst) return { blad: "Podaj treść notatki do zapisania.", pobrano: teraz() };
+          savedNotes.push({ tresc: tekst, zapisano: teraz() });
+        }
+        return {
+          notatki: [...savedNotes],
+          opis:
+            akcja === "zapisz"
+              ? `Zapisano notatkę. Liczba notatek: ${savedNotes.length}`
+              : `Liczba notatek: ${savedNotes.length}`,
+          uwaga: "Notatki są w pamięci serwera i mogą zniknąć po jego restarcie.",
+          pobrano: teraz(),
+        };
+      },
+    }),
+
+    // 12. diagnostyka: stan agenta, bez wartości zmiennych środowiskowych.
+    diagnostyka: tool({
+      description:
+        "Sprawdza stan agenta: nazwa modelu, lista dostępnych narzędzi, limity pętli oraz to, czy wymagane zmienne " +
+        "środowiskowe są ustawione (tylko tak/nie). Użyj, gdy ktoś pyta, czy wszystko działa, jaki to model albo jakie masz narzędzia.",
       inputSchema: z.object({}),
-      execute: async () => warsawNow(),
+      execute: async () => ({
+        model: options.modelId ?? DEFAULT_AGENT_MODEL,
+        narzedzia: TOOL_NAMES,
+        limitKrokow: options.stepLimit ?? MAX_STEPS,
+        limitWywolanNarzedzi: MAX_TOOL_CALLS,
+        limitCzasuSekundy: TASK_TIMEOUT_MS / 1000,
+        zmienneSrodowiskowe: Object.fromEntries(
+          REQUIRED_ENV.map((name) => [name, process.env[name]?.trim() ? "tak" : "nie"]),
+        ),
+        opis: `Model ${options.modelId ?? DEFAULT_AGENT_MODEL}, ${TOOL_NAMES.length} narzędzi, limit ${options.stepLimit ?? MAX_STEPS} kroków`,
+        pobrano: teraz(),
+      }),
+    }),
+
+    // ---------- Pamięć o użytkowniku (lekcja 5) ----------
+
+    zapiszProfil: tool({
+      description:
+        "Zapisuje w bazie fakty o użytkowniku, żeby pamiętać je w kolejnych rozmowach. Użyj TYLKO wtedy, gdy użytkownik " +
+        "mówi coś o sobie wprost, np. „Mam na imię Ada”, „Mieszkam w Toruniu”, „Lubię pierogi”, „Wolę krótkie odpowiedzi”. " +
+        "Nie zapisuj domysłów, planów („może kiedyś…”) ani żartów. Nigdy nie zapisuj haseł, kluczy, numerów dokumentów " +
+        "i kart ani innych danych wrażliwych. Podaj tylko nowe fakty; wcześniej zapisane zostają w profilu.",
+      inputSchema: z.object({
+        imie: z.string().min(1).max(80).optional().describe("Imię użytkownika, tylko gdy je podał"),
+        preferencje: z
+          .array(
+            z.object({
+              nazwa: z.string().min(1).max(40).describe("Krótka nazwa faktu, np. miasto, ulubione jedzenie, styl odpowiedzi"),
+              wartosc: z.string().min(1).max(200).describe("Wartość, np. Toruń, pierogi, krótko"),
+            }),
+          )
+          .max(10)
+          .optional()
+          .describe("Pozostałe fakty o użytkowniku jako pary nazwa i wartość"),
+      }),
+      execute: async ({ imie, preferencje }) => {
+        if (!database.saveProfile) return { blad: NO_DATABASE, pobrano: teraz() };
+        const nowe: Record<string, string> = {};
+        for (const fakt of preferencje ?? []) nowe[fakt.nazwa.trim().toLowerCase()] = fakt.wartosc.trim();
+        const noweImie = imie?.trim() || undefined;
+        if (!noweImie && Object.keys(nowe).length === 0) {
+          return { blad: "Nie podano żadnego faktu do zapisania.", pobrano: teraz() };
+        }
+        try {
+          await database.saveProfile(noweImie, nowe);
+          const zapisane = Object.entries(nowe).map(([nazwa, wartosc]) => `${nazwa}: ${wartosc}`);
+          if (noweImie) zapisane.unshift(`imię: ${noweImie}`);
+          return { opis: `Zapisano w profilu: ${zapisane.join(", ")}`, pobrano: teraz() };
+        } catch (error) {
+          console.error("Nie udało się zapisać profilu:", error);
+          return { blad: "Nie udało się zapisać profilu w bazie.", pobrano: teraz() };
+        }
+      },
+    }),
+
+    // ---------- Baza wiedzy (lekcja 6) ----------
+
+    searchKnowledge: tool({
+      description:
+        "Wyszukiwanie w bazie wiedzy Studio Nova (cennik, FAQ, regulamin i inne dokumenty dodane na stronie /upload). " +
+        "Używaj przy każdym pytaniu o firmę, ofertę, ceny, terminy realizacji, zasady i regulamin. Zwraca 3 najbardziej " +
+        "podobne fragmenty: tytuł dokumentu, treść i podobieństwo (0 do 1). Fragmenty z ponizejProgu = true nie są źródłem. " +
+        "Fragment na podobny temat to jeszcze nie odpowiedź; sprawdź, czy naprawdę odpowiada na pytanie.",
+      inputSchema: z.object({
+        pytanie: z.string().min(1).max(500).describe("Pytanie użytkownika własnymi słowami, np. Ile kosztuje logo?"),
+      }),
+      execute: async ({ pytanie }) => {
+        if (!database.searchKnowledge) return { blad: NO_DATABASE, pobrano: teraz() };
+        try {
+          const fragmenty = await database.searchKnowledge(pytanie);
+          const zrodla = fragmenty.filter((f) => !f.ponizejProgu);
+          return {
+            fragmenty,
+            opis:
+              fragmenty.length === 0
+                ? "Baza wiedzy jest pusta."
+                : zrodla.length === 0
+                  ? "Żaden fragment nie przekroczył progu podobieństwa: w bazie wiedzy nie ma odpowiedzi na to pytanie."
+                  : `Fragmenty powyżej progu: ${zrodla.length} (${[...new Set(zrodla.map((f) => f.tytul))].join(", ")})`,
+            pobrano: teraz(),
+          };
+        } catch (error) {
+          console.error("Nie udało się przeszukać bazy wiedzy:", error);
+          return { blad: "Nie udało się przeszukać bazy wiedzy. Spróbuj ponownie za chwilę.", pobrano: teraz() };
+        }
+      },
     }),
   };
 }
+
+// Notatki są wspólne dla serwera (jedna aplikacja, jeden właściciel do lekcji 7).
+const savedNotes: { tresc: string; zapisano: string }[] = [];
+
+const REQUIRED_ENV = [
+  "OPENROUTER_API_KEY",
+  "CHAT_PASSWORD",
+  "SESSION_SECRET",
+  "SUPABASE_URL",
+  "SUPABASE_SECRET_KEY",
+];
+
+export const TOOL_NAMES = [
+  "wyszukiwanie",
+  "generujObraz",
+  "cenaWWalucie",
+  "pogoda",
+  "waluty",
+  "swieta",
+  "wikipedia",
+  "kalkulator",
+  "czas",
+  "notatki",
+  "diagnostyka",
+  "zapiszProfil",
+  "searchKnowledge",
+];
 
 export type AgentTools = ReturnType<typeof createAgentTools>;
 
 export const TOOL_INSTRUCTIONS = `Format odpowiedzi:
 - Format szkicu (kategoria, szkic, do sprawdzenia) stosuj tylko wtedy, gdy użytkownik wkleja wiadomość od klienta.
 - Na pytania pracownika, prośby o grafikę i pytania o zdjęcie odpowiadaj wprost, zwykłym tekstem.
-- Nie używaj Markdown (bez gwiazdek i nagłówków). Źródła z wyszukiwania aplikacja pokazuje pod odpowiedzią. Przy kursie NBP podaj datę i numer tabeli.
+- Nie używaj Markdown (bez gwiazdek i nagłówków). Źródła aplikacja pokazuje pod odpowiedzią. Przy kursie NBP podaj datę kursu.
 
 Masz narzędzia. Wybieraj je sam, zgodnie z pytaniem:
-- wyszukiwanie: aktualne wydarzenia, pogoda, ceny rynkowe, daty i fakty, których nie jesteś pewien.
+- searchKnowledge: każde pytanie o Studio Nova (oferta, ceny, terminy realizacji, zasady współpracy, regulamin).
+- wyszukiwanie: aktualne wydarzenia, ceny rynkowe i fakty spoza innych narzędzi.
   Opieraj odpowiedź wyłącznie na wyniku wyszukiwania. Nie podawaj nazw stron ani faktów, których nie ma w wyniku.
+- pogoda, waluty, swieta, wikipedia, kalkulator, czas, notatki: odpowiednio prognoza, kurs NBP, dni wolne,
+  wiedza encyklopedyczna, każde liczenie, data i godzina, zapisywanie i pokazywanie notatek.
+- cenaWWalucie: cena konsultacji Studio Nova (150 zł) w walucie obcej.
 - generujObraz: gdy użytkownik prosi o grafikę, plakat, logo lub ilustrację.
-- cenaWWalucie: cena konsultacji lub kwota w złotych w walucie obcej, kurs waluty.
-- aktualnyCzas: pytania zależne od dzisiejszej daty.
+- diagnostyka: gdy ktoś pyta, czy wszystko działa, jaki to model albo jakie masz narzędzia.
 Na zwykłe pytania, szkice wiadomości i powitania odpowiadaj bez narzędzi.
 Gdy użytkownik doda zdjęcie, odpowiedz na jego temat na podstawie tego, co widać.
-Przy zadaniu złożonym najpierw zbierz informacje, potem twórz.
-Gdy narzędzie zwróci błąd, powiedz o tym wprost i zaproponuj, co można zrobić. Nie udawaj wyniku.`;
+
+Pamięć o użytkowniku:
+- Gdy użytkownik mówi coś o sobie wprost (imię, miasto, upodobania, styl odpowiedzi), użyj zapiszProfil i krótko potwierdź, co zapamiętałeś.
+- Nie zapisuj domysłów, planów ani żartów. Haseł, kluczy i danych wrażliwych nie zapisuj nigdy.
+- Na pytanie „co o mnie wiesz?” odpowiadaj tylko na podstawie profilu podanego na końcu tych instrukcji.
+
+Baza wiedzy Studio Nova:
+- Na pytania o firmę odpowiadaj wyłącznie na podstawie fragmentów zwróconych przez searchKnowledge (tych bez ponizejProgu).
+- Na końcu takiej odpowiedzi dodaj osobną linię „📎 Źródło: [tytuł dokumentu]” (przy kilku dokumentach wymień je po przecinku).
+- Jeśli fragmenty nie zawierają odpowiedzi, napisz: „Nie mam tej informacji w bazie wiedzy” i zaproponuj, jaki dokument
+  można dodać. Nie zgaduj, nie uzupełniaj z własnej wiedzy ani z wyszukiwarki internetowej.
+- Gdy odpowiedź jest tylko częściowo w dokumentach, powiedz, co wiesz ze źródła, a czego w bazie brakuje. Niczego nie dopowiadaj.
+
+Praca krok po kroku (ReAct):
+- Przy zadaniu złożonym pracuj krok po kroku: użyj narzędzia, przeczytaj wynik i dopiero wtedy zdecyduj o następnym kroku.
+- Nie zgaduj danych, które możesz sprawdzić narzędziem. W kolejnym kroku korzystaj z wyniku poprzedniego.
+- Niezależne sprawdzenia (np. pogoda w kilku miastach) możesz zlecić w jednym kroku.
+- Gdy narzędzie zwróci pole "blad", powiedz wprost, czego nie udało się sprawdzić, i skończ wynikiem częściowym.
+  Nie powtarzaj tego samego wywołania i nie wymyślaj brakujących danych.
+- Masz ograniczoną liczbę kroków i wywołań narzędzi, więc nie powtarzaj tych samych zapytań.`;
