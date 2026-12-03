@@ -1,16 +1,18 @@
 import { Suspense } from "react";
-import { hasSession } from "@/lib/session";
+import { redirect } from "next/navigation";
 import { loadConversation, type LoadedConversation } from "@/lib/conversations";
-import { DATABASE_ERROR, DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
+import { ensureProfileName } from "@/lib/profile";
+import { DATABASE_ERROR } from "@/lib/supabase";
+import { getAuth } from "@/lib/supabase-server";
 import { Workspace } from "./workspace";
-import { LoginForm } from "./login-form";
 import styles from "./page.module.css";
 
 type SearchParams = PageProps<"/">["searchParams"];
 
 async function SessionGate({ searchParams }: { searchParams: SearchParams }) {
-  // Najpierw sesja. Bez niej nie czytamy niczego z bazy.
-  if (!(await hasSession())) return <LoginForm />;
+  // Najpierw zalogowana osoba. Bez niej nie czytamy niczego z bazy.
+  const auth = await getAuth();
+  if (!auth) redirect("/login");
 
   // Rozmowa z bazy: ta z adresu (?c=numer, np. otwarta z historii) albo ostatnia.
   // Dzięki temu rozmowa jest na ekranie także po odświeżeniu strony (F5).
@@ -20,11 +22,15 @@ async function SessionGate({ searchParams }: { searchParams: SearchParams }) {
   let databaseNotice = "";
   const hasRequested = Number.isInteger(requested) && requested > 0;
   const fresh = params.nowa !== undefined && !hasRequested; // ?nowa=1: pusta, nowa rozmowa
-  if (!isDatabaseConfigured()) {
-    databaseNotice = DATABASE_MISSING;
-  } else if (!fresh) {
+  let profileName: string | null = null;
+  try {
+    profileName = (await ensureProfileName(auth))?.name ?? null;
+  } catch (error) {
+    console.error("Nie udało się wczytać profilu:", error);
+  }
+  if (!fresh) {
     try {
-      loaded = await loadConversation(Number.isInteger(requested) && requested > 0 ? requested : undefined);
+      loaded = await loadConversation(auth.db, hasRequested ? requested : undefined);
     } catch (error) {
       console.error("Nie udało się wczytać rozmowy:", error);
       databaseNotice = DATABASE_ERROR;
@@ -33,7 +39,12 @@ async function SessionGate({ searchParams }: { searchParams: SearchParams }) {
 
   return (
     <Workspace
-      key={loaded.conversationId ?? "nowa"}
+      key={`${auth.user.id}-${loaded.conversationId ?? "nowa"}`}
+      user={{
+        email: auth.user.email,
+        name: profileName ?? auth.user.name,
+        avatarUrl: auth.user.avatarUrl,
+      }}
       initialMessages={loaded.messages}
       initialConversationId={loaded.conversationId}
       databaseNotice={databaseNotice}

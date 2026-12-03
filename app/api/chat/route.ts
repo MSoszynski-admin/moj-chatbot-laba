@@ -8,11 +8,10 @@ import {
   toUIMessageStream,
   type UIMessage,
 } from "ai";
-import { hasSession } from "@/lib/session";
 import { conversationExists, createConversation, messageText, saveExchange } from "@/lib/conversations";
 import { searchChunks } from "@/lib/knowledge";
-import { loadProfile, profileInstructions, saveProfile, type Profile } from "@/lib/profile";
-import { isDatabaseConfigured } from "@/lib/supabase";
+import { ensureProfileName, profileInstructions, saveProfile, type Profile } from "@/lib/profile";
+import { getAuth, unauthorized } from "@/lib/supabase-server";
 import { CHAT_SYSTEM_PROMPT } from "@/lib/studio-nova";
 import { describeProviderError } from "@/lib/provider-errors";
 import {
@@ -35,12 +34,9 @@ const MAX_IMAGE_DATA_URL = 4_000_000; // ok. 3 MB pliku po zakodowaniu base64
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
-  // 1. Najpierw sesja. Bez niej nie dotykamy modelu.
-  if (!(await hasSession())) {
-    return new Response("Sesja wygasła. Odśwież stronę i wpisz hasło.", {
-      status: 401,
-    });
-  }
+  // 1. Najpierw zalogowana osoba (sesja sprawdzona na serwerze). Bez niej nie dotykamy bazy ani modelu.
+  const auth = await getAuth();
+  if (!auth) return unauthorized();
 
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   // Agent potrzebuje modelu z wyszukiwaniem Google i rozumieniem obrazów.
@@ -98,27 +94,26 @@ export async function POST(req: Request) {
   const stepLimit =
     Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit < MAX_STEPS ? requestedLimit : MAX_STEPS;
 
-  // 2. Baza: profil użytkownika i numer rozmowy. Gdy baza nie działa, czat odpowiada dalej, tylko bez pamięci.
+  // 2. Baza jako zalogowana osoba (RLS): jej profil i jej rozmowa.
+  //    Cudzy numer rozmowy wygląda jak nieistniejący, więc powstaje nowa rozmowa tej osoby.
+  //    Gdy baza nie działa, czat odpowiada dalej, tylko bez pamięci.
   const userText = messageText(lastMessage);
-  const database = isDatabaseConfigured();
   let profile: Profile | null = null;
   let conversationId: number | undefined;
-  if (database) {
-    try {
-      profile = await loadProfile();
-    } catch (error) {
-      console.error("Nie udało się wczytać profilu:", error);
+  try {
+    profile = await ensureProfileName(auth);
+  } catch (error) {
+    console.error("Nie udało się wczytać profilu:", error);
+  }
+  try {
+    const fromClient = Number(body?.conversationId);
+    if (Number.isInteger(fromClient) && fromClient > 0 && (await conversationExists(auth.db, fromClient))) {
+      conversationId = fromClient;
+    } else if (userText) {
+      conversationId = await createConversation(auth.db, userText);
     }
-    try {
-      const fromClient = Number(body?.conversationId);
-      if (Number.isInteger(fromClient) && fromClient > 0 && (await conversationExists(fromClient))) {
-        conversationId = fromClient;
-      } else if (userText) {
-        conversationId = await createConversation(userText);
-      }
-    } catch (error) {
-      console.error("Nie udało się ustalić rozmowy:", error);
-    }
+  } catch (error) {
+    console.error("Nie udało się ustalić rozmowy:", error);
   }
 
   const openrouter = createOpenRouter({ apiKey });
@@ -128,7 +123,10 @@ export async function POST(req: Request) {
     imageModel: openrouter.imageModel(IMAGE_MODEL_ID),
     modelId,
     stepLimit,
-    database: database ? { searchKnowledge: searchChunks, saveProfile } : {},
+    database: {
+      searchKnowledge: (pytanie) => searchChunks(auth.db, pytanie),
+      saveProfile: (imie, preferencje) => saveProfile(auth, imie, preferencje),
+    },
   });
 
   // 3. Pętla ReAct: model myśli, używa narzędzia, czyta wynik i decyduje, co dalej.
@@ -192,7 +190,7 @@ export async function POST(req: Request) {
         if (!conversationId || !userText) return;
         const assistantText = messageText(responseMessage) || "(agent nie odpowiedział tekstem)";
         try {
-          await saveExchange(conversationId, userText, assistantText);
+          await saveExchange(auth.db, conversationId, userText, assistantText);
         } catch (error) {
           console.error("Nie udało się zapisać wiadomości:", error);
         }

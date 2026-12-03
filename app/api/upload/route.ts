@@ -1,6 +1,18 @@
 import { KnowledgeError, MAX_CONTENT, MAX_TITLE, deleteDocument, importDocument } from "@/lib/knowledge";
 import { isModelConfigured } from "@/lib/model";
-import { hasSession } from "@/lib/session";
+import { getAuth, unauthorized, type Auth } from "@/lib/supabase-server";
+
+// Wspólną bazę wiedzy firmy zmieniają tylko osoby z listy KNOWLEDGE_EDITORS (adresy e-mail po przecinku).
+// Pusta lista = każdy zalogowany (wygodne na zajęciach).
+function canEdit(auth: Auth): boolean {
+  const editors = (process.env.KNOWLEDGE_EDITORS ?? "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+  return editors.length === 0 || editors.includes(auth.user.email.toLowerCase());
+}
+
+const FORBIDDEN = Response.json({ error: "Tylko właściciel może zmieniać bazę wiedzy." }, { status: 403 });
 import { DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
 
 export const maxDuration = 60;
@@ -13,10 +25,10 @@ function chunkWord(count: number): string {
 
 // Formularz ze strony /upload: tytuł i treść, potem dokument w bazie wiedzy (fragmenty z embeddingami).
 export async function POST(req: Request) {
-  // Najpierw sesja. Bez niej nie dotykamy ani bazy, ani modelu.
-  if (!(await hasSession())) {
-    return Response.json({ error: "Brak dostępu. Zaloguj się hasłem." }, { status: 401 });
-  }
+  // Najpierw zalogowana osoba. Bez niej nie dotykamy ani bazy, ani modelu.
+  const auth = await getAuth();
+  if (!auth) return unauthorized();
+  if (!canEdit(auth)) return FORBIDDEN.clone();
 
   const body = await req.json().catch(() => null);
   const title = typeof body?.title === "string" ? body.title.trim() : "";
@@ -47,9 +59,9 @@ export async function POST(req: Request) {
 
 // Usunięcie dokumentu razem z jego fragmentami.
 export async function DELETE(req: Request) {
-  if (!(await hasSession())) {
-    return Response.json({ error: "Brak dostępu. Zaloguj się hasłem." }, { status: 401 });
-  }
+  const auth = await getAuth();
+  if (!auth) return unauthorized();
+  if (!canEdit(auth)) return FORBIDDEN.clone();
   const id = Number(new URL(req.url).searchParams.get("id"));
   if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "Nieprawidłowy numer dokumentu." }, { status: 400 });
   if (!isDatabaseConfigured()) return Response.json({ error: DATABASE_MISSING }, { status: 503 });

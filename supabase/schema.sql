@@ -67,3 +67,55 @@ as $$
 $$;
 revoke execute on function public.match_chunks from public, anon, authenticated;
 grant execute on function public.match_chunks to service_role;
+
+-- ---------- Lekcja 7: konta użytkowników i prywatne dane (RLS) ----------
+-- Rozmowy, wiadomości i profil należą do zalogowanej osoby. Aplikacja czyta je i zapisuje
+-- jako ta osoba (klucz publishable + sesja), a baza oddaje jej tylko własne wiersze.
+-- Wiersze sprzed lekcji 7 mają puste user_id: nie należą do nikogo i nikt ich nie zobaczy.
+
+alter table public.conversations
+  add column if not exists user_id uuid default auth.uid() references auth.users (id) on delete cascade;
+alter table public.messages
+  add column if not exists user_id uuid default auth.uid() references auth.users (id) on delete cascade;
+alter table public.user_profiles
+  add column if not exists user_id uuid default auth.uid() references auth.users (id) on delete cascade;
+
+create unique index if not exists user_profiles_user_id_key on public.user_profiles (user_id);
+create index if not exists conversations_user_id_idx on public.conversations (user_id);
+create index if not exists messages_user_id_idx on public.messages (user_id);
+
+alter table public.conversations enable row level security;
+alter table public.messages enable row level security;
+alter table public.user_profiles enable row level security;
+
+drop policy if exists "tylko wlasne rozmowy" on public.conversations;
+create policy "tylko wlasne rozmowy" on public.conversations
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "tylko wlasne wiadomosci" on public.messages;
+create policy "tylko wlasne wiadomosci" on public.messages
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "tylko wlasny profil" on public.user_profiles;
+create policy "tylko wlasny profil" on public.user_profiles
+  for all to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+grant select, insert, update, delete
+  on table public.conversations, public.messages, public.user_profiles
+  to authenticated;
+
+-- Wspólna baza wiedzy firmy: zalogowani tylko czytają, zapisuje wyłącznie serwer kluczem secret.
+drop policy if exists "zalogowani czytaja baze wiedzy" on public.documents;
+create policy "zalogowani czytaja baze wiedzy" on public.documents
+  for select to authenticated using (true);
+drop policy if exists "zalogowani czytaja fragmenty" on public.chunks;
+create policy "zalogowani czytaja fragmenty" on public.chunks
+  for select to authenticated using (true);
+grant select on table public.documents, public.chunks to authenticated;
+grant execute on function public.match_chunks(extensions.vector, int) to authenticated;

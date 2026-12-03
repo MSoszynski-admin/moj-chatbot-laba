@@ -3,10 +3,10 @@ import Link from "next/link";
 import { generateText } from "ai";
 import { DEFAULT_AGENT_MODEL } from "@/lib/agent-tools";
 import { isModelConfigured, openrouterProvider } from "@/lib/model";
-import { hasSession } from "@/lib/session";
+import { redirect } from "next/navigation";
+import { getAuth } from "@/lib/supabase-server";
 import { dzisiaj } from "@/lib/sources";
 import { zbierzKarty, type Karta } from "@/lib/trip";
-import { LoginForm } from "../login-form";
 import styles from "../page.module.css";
 
 // Asystent podróży (lekcja 4): pięć kart z pięciu źródeł (pogoda, waluty, święta, Wikipedia, czas)
@@ -27,7 +27,8 @@ export default function DashboardPage({ searchParams }: PageProps<"/dashboard">)
 
 async function Gate({ searchParams }: { searchParams: Params }) {
   // Najpierw sesja. Bez niej nie pobieramy żadnych danych.
-  if (!(await hasSession())) return <LoginForm />;
+  const auth = await getAuth();
+  if (!auth) redirect("/login");
 
   const params = await searchParams;
   const miasto = typeof params.miasto === "string" ? params.miasto.trim() : "";

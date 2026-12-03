@@ -1,7 +1,7 @@
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { z } from "zod";
 import { analyzeMessage } from "@/lib/analyze-message";
-import { hasSession } from "@/lib/session";
+import { getAuth } from "@/lib/supabase-server";
 
 // Przeglądarka może przysłać tylko treść wiadomości. Każde inne pole
 // (np. send_now, role, system) kończy się odrzuceniem żądania.
@@ -14,11 +14,8 @@ function json(body: unknown, status: number) {
 }
 
 export async function POST(req: Request) {
-  if (!(await hasSession())) {
-    return json(
-      { ok: false, reason: "session", message: "Sesja wygasła. Odśwież stronę i wpisz hasło." },
-      401,
-    );
+  if (!(await getAuth())) {
+    return json({ ok: false, reason: "session", message: "Sesja wygasła. Odśwież stronę i zaloguj się." }, 401);
   }
 
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();

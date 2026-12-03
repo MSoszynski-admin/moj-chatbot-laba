@@ -1,6 +1,7 @@
 import "server-only";
 import { embed, embedMany } from "ai";
 import { embeddingModel } from "@/lib/model";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 
 // Baza wiedzy (RAG, lekcja 6). Dokumenty, z których agent odpowiada na pytania o Studio Nova.
@@ -138,8 +139,9 @@ export async function importDocument(title: string, content: string): Promise<Im
 
 export type DocumentRow = { id: number; title: string; createdAt: string; chunks: number };
 
-export async function listDocuments(): Promise<DocumentRow[]> {
-  const { data, error } = await supabase()
+// Lista dokumentów. Czyta ją klient zalogowanej osoby (polityka tylko do odczytu).
+export async function listDocuments(db: SupabaseClient): Promise<DocumentRow[]> {
+  const { data, error } = await db
     .from("documents")
     .select("id, title, created_at, chunks(count)")
     .order("id", { ascending: false });
@@ -165,10 +167,12 @@ export type KnowledgeChunk = {
 };
 
 // Wyszukiwanie po znaczeniu: embedding pytania, potem funkcja match_chunks w bazie.
-export async function searchChunks(question: string): Promise<KnowledgeChunk[]> {
+// "db" to klient zalogowanej osoby: wspólną bazę wiedzy firmy czytają wszyscy zalogowani
+// (polityka tylko do odczytu), a zapisuje ją wyłącznie serwer kluczem secret (strona /upload).
+export async function searchChunks(db: SupabaseClient, question: string): Promise<KnowledgeChunk[]> {
   const { embedding } = await embed({ model: embeddingModel(), value: question });
 
-  const { data, error } = await supabase().rpc("match_chunks", {
+  const { data, error } = await db.rpc("match_chunks", {
     query_embedding: embedding,
     match_count: MATCH_COUNT,
   });

@@ -4,13 +4,34 @@ import { useState } from "react";
 import Link from "next/link";
 import type { UIMessage } from "ai";
 import type { AgentMetadata } from "@/lib/agent-tools";
+import { supabaseBrowser } from "@/lib/supabase-browser";
 import { Analysis } from "./analysis";
 import { Chat } from "./chat";
 import styles from "./page.module.css";
 
 type Tab = "chat" | "analysis";
 
-export function Workspace(props: {
+export type HeaderUser = { email: string; name: string | null; avatarUrl: string | null };
+
+// Avatar z konta Google, a bez zdjęcia kółko z pierwszą literą imienia albo adresu.
+function Avatar({ user }: { user: HeaderUser }) {
+  if (user.avatarUrl) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img className={styles.avatar} src={user.avatarUrl} alt="" referrerPolicy="no-referrer" />;
+  }
+  const letter = (user.name || user.email || "?").trim().charAt(0).toUpperCase();
+  return (
+    <span className={styles.avatarLetter} aria-hidden="true">
+      {letter}
+    </span>
+  );
+}
+
+export function Workspace({
+  user,
+  ...props
+}: {
+  user: HeaderUser;
   initialMessages?: UIMessage<AgentMetadata>[];
   initialConversationId?: number | null;
   databaseNotice?: string;
@@ -22,9 +43,11 @@ export function Workspace(props: {
     setLogoutFailed(false);
 
     try {
-      const response = await fetch("/api/logout", { method: "POST" });
-      if (!response.ok) throw new Error("Logout failed");
-      window.location.assign("/");
+      // Wylogowanie kończy sesję w Supabase i kasuje ciasteczka.
+      // Pełne przejście na /login czyści z ekranu rozmowę, historię i profil poprzedniej osoby.
+      const { error } = await supabaseBrowser().auth.signOut();
+      if (error) throw error;
+      window.location.replace("/login");
     } catch {
       setLogoutFailed(true);
     }
@@ -54,6 +77,14 @@ export function Workspace(props: {
           </button>
         </div>
 
+        <div className={styles.user}>
+          <Avatar user={user} />
+          <span className={styles.userText}>
+            {user.name && <strong>{user.name}</strong>}
+            <span className={styles.small}>{user.email}</span>
+          </span>
+        </div>
+
         <nav className={styles.nav}>
           <Link href="/history">Historia</Link>
           <Link href="/upload">Baza wiedzy</Link>
@@ -66,7 +97,7 @@ export function Workspace(props: {
           </p>
         )}
         <button className={styles.logout} type="button" onClick={logout}>
-          Wyjdź
+          Wyloguj
         </button>
       </div>
 

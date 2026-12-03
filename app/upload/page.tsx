@@ -1,9 +1,9 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { listDocuments, type DocumentRow } from "@/lib/knowledge";
-import { hasSession } from "@/lib/session";
+import { redirect } from "next/navigation";
+import { getAuth } from "@/lib/supabase-server";
 import { DATABASE_ERROR, DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
-import { LoginForm } from "../login-form";
 import styles from "../page.module.css";
 import { DeleteDocument, UploadForm } from "./upload-form";
 
@@ -19,12 +19,12 @@ function formatDate(value: string) {
 }
 
 async function Knowledge() {
-  if (!(await hasSession())) return <LoginForm />;
-  if (!isDatabaseConfigured()) return <p className={styles.error}>{DATABASE_MISSING}</p>;
+  const auth = await getAuth();
+  if (!auth) redirect("/login");
 
   let documents: DocumentRow[];
   try {
-    documents = await listDocuments();
+    documents = await listDocuments(auth.db);
   } catch (error) {
     console.error("Nie udało się wczytać dokumentów:", error);
     return <p className={styles.error}>{DATABASE_ERROR}</p>;
@@ -32,7 +32,11 @@ async function Knowledge() {
 
   return (
     <>
-      <UploadForm existingTitles={documents.map((doc) => doc.title)} />
+      {isDatabaseConfigured() ? (
+        <UploadForm existingTitles={documents.map((doc) => doc.title)} />
+      ) : (
+        <p className={styles.error}>{DATABASE_MISSING} Dokumenty poniżej można przeszukiwać w czacie.</p>
+      )}
 
       <h2 className={styles.loginTitle}>Dokumenty w bazie ({documents.length})</h2>
       {documents.length === 0 ? (

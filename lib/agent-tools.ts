@@ -451,13 +451,7 @@ export function createAgentTools(options: {
 // Notatki są wspólne dla serwera (jedna aplikacja, jeden właściciel do lekcji 7).
 const savedNotes: { tresc: string; zapisano: string }[] = [];
 
-const REQUIRED_ENV = [
-  "OPENROUTER_API_KEY",
-  "CHAT_PASSWORD",
-  "SESSION_SECRET",
-  "SUPABASE_URL",
-  "SUPABASE_SECRET_KEY",
-];
+const REQUIRED_ENV = ["OPENROUTER_API_KEY", "SUPABASE_URL", "SUPABASE_SECRET_KEY"];
 
 export const TOOL_NAMES = [
   "wyszukiwanie",

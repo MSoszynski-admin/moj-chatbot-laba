@@ -1,9 +1,9 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { listConversations, type ConversationRow } from "@/lib/conversations";
-import { hasSession } from "@/lib/session";
-import { DATABASE_ERROR, DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
-import { LoginForm } from "../login-form";
+import { redirect } from "next/navigation";
+import { getAuth } from "@/lib/supabase-server";
+import { DATABASE_ERROR } from "@/lib/supabase";
 import styles from "../page.module.css";
 
 // Historia rozmów (lekcja 5): lista zapisanych rozmów, najnowsze na górze.
@@ -22,13 +22,13 @@ function messagesWord(count: number) {
 }
 
 async function History() {
-  if (!(await hasSession())) return <LoginForm />;
+  const auth = await getAuth();
+  if (!auth) redirect("/login");
 
-  if (!isDatabaseConfigured()) return <p className={styles.error}>{DATABASE_MISSING}</p>;
 
   let rows: ConversationRow[];
   try {
-    rows = await listConversations();
+    rows = await listConversations(auth.db);
   } catch (error) {
     console.error("Nie udało się wczytać historii:", error);
     return <p className={styles.error}>{DATABASE_ERROR}</p>;
