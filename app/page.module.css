@@ -554,3 +554,60 @@
   color: #fff;
   background: #555;
 }
+
+/* Lekcja 8: misje i triage */
+.fields > div {
+  display: contents;
+}
+
+.fields dd {
+  margin: 0;
+}
+
+.contract {
+  margin: 8px 0 16px;
+  padding: 8px 12px;
+  border: 1px solid #8884;
+  border-radius: 8px;
+}
+
+.contract summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.contract .fields {
+  margin-top: 8px;
+}
+
+.missing {
+  color: #b45309;
+  font-style: italic;
+}
+
+.sourceList {
+  padding-left: 24px;
+  word-break: break-word;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.table th,
+.table td {
+  padding: 8px;
+  border: 1px solid #8884;
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  background: #8881;
+}

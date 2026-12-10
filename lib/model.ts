@@ -1,5 +1,6 @@
 import "server-only";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { DEFAULT_AGENT_MODEL } from "@/lib/agent-tools";
 
 // Połączenie z OpenRouter dla funkcji serwera poza endpointem czatu
 // (baza wiedzy, podsumowanie na /dashboard). Klucz tylko z ustawień serwera.
@@ -20,4 +21,19 @@ export const EMBEDDING_MODEL_ID =
 
 export function embeddingModel() {
   return openrouterProvider().textEmbeddingModel(EMBEDDING_MODEL_ID);
+}
+
+// Model agenta dla misji i triage (lekcja 8). Ten sam co w czacie: zmienna OPENROUTER_AGENT_MODEL
+// albo domyślny model z lib/agent-tools.ts.
+export function agentModelId(): string {
+  return process.env.OPENROUTER_AGENT_MODEL?.trim() || DEFAULT_AGENT_MODEL;
+}
+
+export function chatModel() {
+  return openrouterProvider().chat(agentModelId());
+}
+
+// Wyszukiwanie w internecie (OpenRouter webSearch). Źródła wracają w wyniku jako adresy stron.
+export function webSearchTool(maxResults = 5) {
+  return openrouterProvider().tools.webSearch({ maxResults, engine: "native" });
 }
