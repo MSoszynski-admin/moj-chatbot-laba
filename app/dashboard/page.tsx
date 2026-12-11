@@ -5,6 +5,7 @@ import { DEFAULT_AGENT_MODEL } from "@/lib/agent-tools";
 import { isModelConfigured, openrouterProvider } from "@/lib/model";
 import { redirect } from "next/navigation";
 import { getAuth } from "@/lib/supabase-server";
+import { checkUsage, recordTokens } from "@/lib/usage";
 import { dzisiaj } from "@/lib/sources";
 import { zbierzKarty, type Karta } from "@/lib/trip";
 import styles from "../page.module.css";
@@ -126,13 +127,19 @@ async function Summary({ miasto, data, karty }: { miasto: string; data: string; 
     return <p className={styles.waiting}>Brak OPENROUTER_API_KEY w konfiguracji, podsumowanie jest niedostępne.</p>;
   }
 
+  // Limity użycia (lekcja 10): podsumowanie to wywołanie modelu, więc liczy się do limitu tej osoby.
+  const auth = await getAuth();
+  if (!auth) return null;
+  const grant = await checkUsage(auth, "dashboard");
+  if (!grant.ok) return <p className={styles.error}>{grant.message}</p>;
+
   const dane = karty
     .map((karta) => `${karta.tytul}: ${karta.ok ? `${karta.wartosc}. ${karta.szczegoly ?? ""}` : "BRAK DANYCH (źródło nie odpowiedziało)"}`)
     .join("\n");
 
   try {
     const modelId = process.env.OPENROUTER_AGENT_MODEL?.trim() || DEFAULT_AGENT_MODEL;
-    const { text } = await generateText({
+    const { text, totalUsage } = await generateText({
       model: openrouterProvider().chat(modelId),
       instructions:
         "Jesteś asystentem podróży. Na podstawie podanych danych napisz po polsku 2 do 3 zdań: co spakować i na co uważać. " +
@@ -140,6 +147,7 @@ async function Summary({ miasto, data, karty }: { miasto: string; data: string; 
         "Nie używaj Markdown ani myślników.",
       prompt: `Podróż: ${miasto}, ${data}.\n\n${dane}`,
     });
+    await recordTokens(grant.usageId, modelId, totalUsage);
     return <p>{text.trim() || "Agent nie przygotował podsumowania. Kliknij „Odśwież”."}</p>;
   } catch (error) {
     console.error("Podsumowanie dashboardu nie powstało:", error);

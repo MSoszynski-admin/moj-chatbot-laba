@@ -3,6 +3,8 @@ import Link from "next/link";
 import { listDocuments, type DocumentRow } from "@/lib/knowledge";
 import { redirect } from "next/navigation";
 import { getAuth } from "@/lib/supabase-server";
+import { isAdmin, logSecurityEvent } from "@/lib/security";
+import { MESSAGES } from "@/lib/security-rules";
 import { DATABASE_ERROR, DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
 import styles from "../page.module.css";
 import { DeleteDocument, UploadForm } from "./upload-form";
@@ -21,6 +23,11 @@ function formatDate(value: string) {
 async function Knowledge() {
   const auth = await getAuth();
   if (!auth) redirect("/login");
+  // Bazę wiedzy zmienia tylko administrator (ADMIN_EMAILS), sprawdzane na serwerze (lekcja 10).
+  if (!isAdmin(auth)) {
+    await logSecurityEvent(auth, "brak dostępu", "strona /upload", 10);
+    return <p className={styles.error}>{MESSAGES.noAdmin}</p>;
+  }
 
   let documents: DocumentRow[];
   try {

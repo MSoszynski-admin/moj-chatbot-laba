@@ -18,6 +18,7 @@ import {
 } from "@/lib/missions";
 import { agentModelId, chatModel, isModelConfigured, webSearchTool } from "@/lib/model";
 import { getAuth, unauthorized } from "@/lib/supabase-server";
+import { checkUsage, createMeter, meter, recordTokens } from "@/lib/usage";
 
 export const maxDuration = 120; // misja to kilka wywołań modelu i wyszukiwanie w sieci
 
@@ -34,6 +35,10 @@ export async function POST(req: Request) {
   // Najpierw zalogowana osoba. Bez niej nie dotykamy modelu.
   const auth = await getAuth();
   if (!auth) return unauthorized();
+
+  // Limity użycia (lekcja 10): przed walidacją i przed modelem.
+  const grant = await checkUsage(auth, "misje");
+  if (!grant.ok) return Response.json({ error: grant.message }, { status: grant.status });
 
   if (!isModelConfigured()) {
     return Response.json({ error: "Brak OPENROUTER_API_KEY w konfiguracji." }, { status: 503 });
@@ -58,13 +63,17 @@ export async function POST(req: Request) {
   }
 
   const stamp: Stamp = { wykonano: new Date().toISOString(), model: agentModelId() };
+  const usage = createMeter();
   try {
-    let result: MissionResult;
-    if (mission.id === "raport") result = await runReport(stamp, values.temat);
-    else if (mission.id === "porownanie") result = await runComparison(stamp, values);
-    else result = await runInquiry(stamp, values.mail);
+    const result: MissionResult = await usage.run(() => {
+      if (mission.id === "raport") return runReport(stamp, values.temat);
+      if (mission.id === "porownanie") return runComparison(stamp, values);
+      return runInquiry(stamp, values.mail);
+    });
+    await recordTokens(grant.usageId, stamp.model, usage.usage);
     return Response.json(result);
   } catch (error) {
+    await recordTokens(grant.usageId, stamp.model, usage.usage);
     if (error instanceof MissionError) return Response.json({ error: error.message }, { status: 400 });
     console.error(`Misja „${mission.name}” się nie udała:`, error);
     return Response.json({ error: "Misja się nie udała. Spróbuj ponownie za chwilę." }, { status: 502 });
@@ -96,6 +105,7 @@ async function research(instructions: string, prompt: string) {
     tools: { wyszukiwanie: webSearchTool(5) },
     stopWhen: isStepCount(RESEARCH_STEPS),
   });
+  meter(result.totalUsage);
   return { text: result.text.trim(), sources: sourceLinks(result.sources) };
 }
 
@@ -115,12 +125,13 @@ async function runReport(stamp: Stamp, topic: string): Promise<MissionResult> {
     };
   }
 
-  const { output } = await generateText({
+  const { output, totalUsage } = await generateText({
     model: chatModel(),
     instructions: REPORT_WRITE_INSTRUCTIONS,
     prompt: `Temat: ${topic}\n\nŹródła:\n${sourceList(notes.sources)}\n\nNotatka robocza:\n${notes.text}`,
     output: Output.object({ schema: reportSchema, name: "raport" }),
   });
+  meter(totalUsage);
   const checked = reportSchema.safeParse(output);
   if (!checked.success) throw new Error("Model zwrócił raport w złym formacie.");
 
@@ -161,12 +172,13 @@ async function runComparison(stamp: Stamp, values: Record<string, string>): Prom
   const notes = await research(COMPARISON_RESEARCH_INSTRUCTIONS, task);
   if (!notes.text) throw new Error("Model nie zwrócił informacji o firmach.");
 
-  const { output } = await generateText({
+  const { output, totalUsage } = await generateText({
     model: chatModel(),
     instructions: COMPARISON_TABLE_INSTRUCTIONS,
     prompt: `${task}\n\nNotatka robocza:\n${notes.text}`,
     output: Output.object({ schema: comparisonSchema, name: "porownanie" }),
   });
+  meter(totalUsage);
   const checked = comparisonSchema.safeParse(output);
   if (!checked.success) throw new Error("Model zwrócił tabelę w złym formacie.");
   const table = checked.data;
@@ -202,12 +214,13 @@ async function runComparison(stamp: Stamp, values: Record<string, string>): Prom
 
 // Moja misja „Karta zapytania o wydarzenie”: wynik w ustalonych polach + kalendarz świąt dla dat.
 async function runInquiry(stamp: Stamp, mail: string): Promise<MissionResult> {
-  const { output } = await generateText({
+  const { output, totalUsage } = await generateText({
     model: chatModel(),
     instructions: INQUIRY_INSTRUCTIONS,
     prompt: `<mail>\n${mail}\n</mail>`,
     output: Output.object({ schema: inquirySchema, name: "karta_zapytania" }),
   });
+  meter(totalUsage);
   const checked = inquirySchema.safeParse(output);
   if (!checked.success) throw new Error("Model zwrócił kartę w złym formacie.");
   const data = checked.data;

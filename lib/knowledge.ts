@@ -53,7 +53,7 @@ export function splitIntoChunks(content: string): string[] {
   return chunks;
 }
 
-export type ImportResult = { chunks: number; replaced: number };
+export type ImportResult = { chunks: number; replaced: number; tokens: number };
 
 // Import dokumentu: zapis tytułu, podział na fragmenty, embeddingi, zapis fragmentów.
 // Dokument o tym samym tytule zastępuje poprzednią wersję (stara znika dopiero po udanym zapisie nowej).
@@ -82,8 +82,11 @@ export async function importDocument(title: string, content: string): Promise<Im
     // Embeddingi wszystkich fragmentów jednym wywołaniem; wynik ma tę samą kolejność co lista tekstów.
     const values = [...pieces, ...old.data.map((row) => row.content as string)];
     let embeddings: number[][];
+    let tokens = 0;
     try {
-      ({ embeddings } = await embedMany({ model: embeddingModel(), values }));
+      const result = await embedMany({ model: embeddingModel(), values });
+      embeddings = result.embeddings;
+      tokens = result.usage?.tokens ?? 0; // do rejestru użycia (lekcja 10)
     } catch (error) {
       console.error("Nie udało się utworzyć embeddingów:", error);
       throw new KnowledgeError(
@@ -122,7 +125,7 @@ export async function importDocument(title: string, content: string): Promise<Im
       if (removed.error) console.error("Nie udało się usunąć starej wersji:", removed.error.message);
     }
 
-    return { chunks: pieces.length, replaced: oldIds.length };
+    return { chunks: pieces.length, replaced: oldIds.length, tokens };
   } catch (error) {
     // Sprzątamy: usunięcie dokumentu usuwa też jego fragmenty (on delete cascade).
     const removed = await supabase().from("documents").delete().eq("id", documentId);

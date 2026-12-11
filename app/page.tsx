@@ -4,6 +4,7 @@ import { loadConversation, type LoadedConversation } from "@/lib/conversations";
 import { ensureProfileName } from "@/lib/profile";
 import { DATABASE_ERROR } from "@/lib/supabase";
 import { getAuth } from "@/lib/supabase-server";
+import { isAdmin } from "@/lib/security";
 import { Workspace } from "./workspace";
 import styles from "./page.module.css";
 
@@ -44,6 +45,7 @@ async function SessionGate({ searchParams }: { searchParams: SearchParams }) {
         email: auth.user.email,
         name: profileName ?? auth.user.name,
         avatarUrl: auth.user.avatarUrl,
+        isAdmin: isAdmin(auth),
       }}
       initialMessages={loaded.messages}
       initialConversationId={loaded.conversationId}

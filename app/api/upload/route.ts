@@ -1,18 +1,17 @@
 import { KnowledgeError, MAX_CONTENT, MAX_TITLE, deleteDocument, importDocument } from "@/lib/knowledge";
-import { isModelConfigured } from "@/lib/model";
+import { EMBEDDING_MODEL_ID, isModelConfigured } from "@/lib/model";
+import { isAdmin, logSecurityEvent, validateDocument } from "@/lib/security";
+import { MESSAGES } from "@/lib/security-rules";
 import { getAuth, unauthorized, type Auth } from "@/lib/supabase-server";
+import { checkUsage, recordTokens } from "@/lib/usage";
 
-// Wspólną bazę wiedzy firmy zmieniają tylko osoby z listy KNOWLEDGE_EDITORS (adresy e-mail po przecinku).
-// Pusta lista = każdy zalogowany (wygodne na zajęciach).
-function canEdit(auth: Auth): boolean {
-  const editors = (process.env.KNOWLEDGE_EDITORS ?? "")
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-  return editors.length === 0 || editors.includes(auth.user.email.toLowerCase());
+// Wspólną bazę wiedzy firmy zmienia tylko administrator: e-mail z listy ADMIN_EMAILS (lekcja 10).
+// Sprawdzamy to na serwerze, w endpoincie i na stronie /upload.
+async function forbidden(auth: Auth, action: string): Promise<Response> {
+  await logSecurityEvent(auth, "brak dostępu", `baza wiedzy: ${action}`);
+  return Response.json({ error: MESSAGES.noAdmin }, { status: 403 });
 }
 
-const FORBIDDEN = Response.json({ error: "Tylko właściciel może zmieniać bazę wiedzy." }, { status: 403 });
 import { DATABASE_MISSING, isDatabaseConfigured } from "@/lib/supabase";
 
 export const maxDuration = 60;
@@ -28,7 +27,11 @@ export async function POST(req: Request) {
   // Najpierw zalogowana osoba. Bez niej nie dotykamy ani bazy, ani modelu.
   const auth = await getAuth();
   if (!auth) return unauthorized();
-  if (!canEdit(auth)) return FORBIDDEN.clone();
+  if (!isAdmin(auth)) return forbidden(auth, "dodanie dokumentu");
+
+  // Limity użycia (lekcja 10): embeddingi to płatne wywołanie modelu.
+  const grant = await checkUsage(auth, "dokumenty");
+  if (!grant.ok) return Response.json({ error: grant.message }, { status: grant.status });
 
   const body = await req.json().catch(() => null);
   const title = typeof body?.title === "string" ? body.title.trim() : "";
@@ -41,11 +44,18 @@ export async function POST(req: Request) {
   if (content.length > MAX_CONTENT) {
     return Response.json({ error: `Treść jest za długa (limit ${MAX_CONTENT} znaków).` }, { status: 400 });
   }
+  // Walidacja dokumentu (lekcja 10): polecenie skierowane do asystenta AI nie trafia do bazy wiedzy.
+  const verdict = validateDocument(title, content);
+  if (!verdict.ok) {
+    await logSecurityEvent(auth, "odrzucony dokument", verdict.reason);
+    return Response.json({ error: verdict.message }, { status: 400 });
+  }
   if (!isDatabaseConfigured()) return Response.json({ error: DATABASE_MISSING }, { status: 503 });
   if (!isModelConfigured()) return Response.json({ error: "Brak OPENROUTER_API_KEY w konfiguracji." }, { status: 503 });
 
   try {
-    const { chunks, replaced } = await importDocument(title, content);
+    const { chunks, replaced, tokens } = await importDocument(title, content);
+    await recordTokens(grant.usageId, EMBEDDING_MODEL_ID, { inputTokens: tokens, outputTokens: 0 });
     const message =
       `Zapisano dokument „${title}”: ${chunks} ${chunkWord(chunks)}` +
       (replaced > 0 ? ". Poprzednia wersja o tym tytule została zastąpiona." : "");
@@ -61,7 +71,7 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const auth = await getAuth();
   if (!auth) return unauthorized();
-  if (!canEdit(auth)) return FORBIDDEN.clone();
+  if (!isAdmin(auth)) return forbidden(auth, "usunięcie dokumentu");
   const id = Number(new URL(req.url).searchParams.get("id"));
   if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "Nieprawidłowy numer dokumentu." }, { status: 400 });
   if (!isDatabaseConfigured()) return Response.json({ error: DATABASE_MISSING }, { status: 503 });

@@ -1,7 +1,8 @@
 import { NoObjectGeneratedError, Output, generateText } from "ai";
 import { searchChunks, type KnowledgeChunk } from "@/lib/knowledge";
-import { chatModel, isModelConfigured } from "@/lib/model";
+import { agentModelId, chatModel, isModelConfigured } from "@/lib/model";
 import { getAuth, unauthorized, type Auth } from "@/lib/supabase-server";
+import { checkUsage, createMeter, meter, recordTokens } from "@/lib/usage";
 import {
   MAX_MAILS,
   MAX_MAIL_LENGTH,
@@ -23,6 +24,10 @@ export async function POST(req: Request) {
   const auth = await getAuth();
   if (!auth) return unauthorized();
 
+  // Limity użycia (lekcja 10): przed walidacją i przed modelem. Jedno sortowanie = jedno wywołanie w limicie.
+  const grant = await checkUsage(auth, "triage");
+  if (!grant.ok) return Response.json({ error: grant.message }, { status: grant.status });
+
   if (!isModelConfigured()) {
     return Response.json({ error: "Brak OPENROUTER_API_KEY w konfiguracji." }, { status: 503 });
   }
@@ -42,7 +47,9 @@ export async function POST(req: Request) {
   }
 
   // Każdy mail to osobne wywołanie modelu. Ruszają naraz; błąd jednego nie psuje pozostałych.
-  const cards = await Promise.all(mails.map((mail, index) => sortMail(auth, mail, index + 1)));
+  const usage = createMeter();
+  const cards = await usage.run(() => Promise.all(mails.map((mail, index) => sortMail(auth, mail, index + 1))));
+  await recordTokens(grant.usageId, agentModelId(), usage.usage);
   return Response.json({
     mails: sortCards(cards),
     podsumowanie: countPriorities(cards),
@@ -71,13 +78,14 @@ async function sortMail(auth: Auth, mail: string, numer: number): Promise<Triage
     : "(brak pasujących fragmentów)";
 
   try {
-    const { output } = await generateText({
+    const { output, totalUsage } = await generateText({
       model: chatModel(),
       instructions: TRIAGE_INSTRUCTIONS,
       prompt: `<mail>\n${mail}\n</mail>\n\n<baza_wiedzy>\n${knowledge}\n</baza_wiedzy>`,
       output: Output.object({ schema: triageSchema, name: "triage_maila" }),
       maxRetries: 1,
     });
+    meter(totalUsage);
 
     // Wynik sprawdzamy jeszcze raz na serwerze: modelowi nie ufamy na słowo.
     const checked = triageSchema.safeParse(output);

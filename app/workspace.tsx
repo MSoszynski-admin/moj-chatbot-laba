@@ -11,7 +11,7 @@ import styles from "./page.module.css";
 
 type Tab = "chat" | "analysis";
 
-export type HeaderUser = { email: string; name: string | null; avatarUrl: string | null };
+export type HeaderUser = { email: string; name: string | null; avatarUrl: string | null; isAdmin?: boolean };
 
 // Avatar z konta Google, a bez zdjęcia kółko z pierwszą literą imienia albo adresu.
 function Avatar({ user }: { user: HeaderUser }) {
@@ -87,11 +87,12 @@ export function Workspace({
 
         <nav className={styles.nav}>
           <Link href="/history">Historia</Link>
-          <Link href="/upload">Baza wiedzy</Link>
+          {user.isAdmin && <Link href="/upload">Baza wiedzy</Link>}
           <Link href="/dashboard">Asystent podróży</Link>
           <Link href="/misje">Misje</Link>
           <Link href="/email-triage">Triage</Link>
           <Link href="/briefings">Briefingi</Link>
+          {user.isAdmin && <Link href="/admin/security">Bezpieczeństwo</Link>}
         </nav>
 
         {logoutFailed && (

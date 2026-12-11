@@ -1,7 +1,9 @@
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { z } from "zod";
 import { analyzeMessage } from "@/lib/analyze-message";
+import { checkOutput, logSecurityEvent } from "@/lib/security";
 import { getAuth } from "@/lib/supabase-server";
+import { checkUsage, recordTokens } from "@/lib/usage";
 
 // Przeglądarka może przysłać tylko treść wiadomości. Każde inne pole
 // (np. send_now, role, system) kończy się odrzuceniem żądania.
@@ -14,9 +16,14 @@ function json(body: unknown, status: number) {
 }
 
 export async function POST(req: Request) {
-  if (!(await getAuth())) {
+  const auth = await getAuth();
+  if (!auth) {
     return json({ ok: false, reason: "session", message: "Sesja wygasła. Odśwież stronę i zaloguj się." }, 401);
   }
+
+  // Limity użycia (lekcja 10): przed walidacją i przed modelem.
+  const grant = await checkUsage(auth, "analiza");
+  if (!grant.ok) return json({ ok: false, reason: "limit", message: grant.message }, grant.status);
 
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   const model = process.env.OPENROUTER_MODEL?.trim();
@@ -45,8 +52,18 @@ export async function POST(req: Request) {
   }
 
   const openrouter = createOpenRouter({ apiKey });
-  const result = await analyzeMessage(openrouter.chat(model), request.data.message);
+  let tokens: { inputTokens?: number; outputTokens?: number } | undefined;
+  const result = await analyzeMessage(openrouter.chat(model), request.data.message, (usage) => (tokens = usage));
+  await recordTokens(grant.usageId, model, tokens);
 
-  if (result.ok) return json(result, 200);
+  if (result.ok) {
+    // Filtr wyjścia (lekcja 10): analiza też dostaje instrukcję agenta, więc sprawdzamy jej wynik przed wysłaniem.
+    const check = checkOutput(JSON.stringify(result.analysis));
+    if (!check.ok) {
+      await logSecurityEvent(auth, "zatrzymana odpowiedź", `${check.reason} (analiza)`);
+      return json({ ok: false, reason: "filtered", message: check.message }, 422);
+    }
+    return json(result, 200);
+  }
   return json(result, result.reason === "provider" ? 502 : 422);
 }

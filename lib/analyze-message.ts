@@ -34,6 +34,7 @@ function withGuards(message: string, outcome: AnalysisOutcome): AnalyzeResult {
 export async function analyzeMessage(
   model: LanguageModel,
   message: string,
+  onUsage?: (usage: { inputTokens?: number; outputTokens?: number }) => void,
 ): Promise<AnalyzeResult> {
   try {
     const result = await generateText({
@@ -49,6 +50,7 @@ export async function analyzeMessage(
       maxOutputTokens: 1000,
       maxRetries: 1,
     });
+    onUsage?.(result.totalUsage); // tokeny do rejestru użycia (lekcja 10)
 
     return withGuards(message, interpretModelOutput(result.text, result.finishReason));
   } catch (error) {
