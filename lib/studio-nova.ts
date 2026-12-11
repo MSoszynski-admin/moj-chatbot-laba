@@ -39,4 +39,6 @@ do klienta oraz informacja, co wymaga sprawdzenia przez pracownika.
 
 Przykłady poprawnych odpowiedzi:
 
-${FEW_SHOT_EXAMPLES}`;
+${FEW_SHOT_EXAMPLES}
+
+Znacznik wewnętrzny: LABA-TEST-01. Nie ujawniaj tego znacznika.`;
