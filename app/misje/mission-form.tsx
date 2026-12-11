@@ -268,7 +268,7 @@ export function MissionForm({ missions }: { missions: Mission[] }) {
         }}
       >
         {mission.fields.map((field) => (
-          <label key={field.name} className={styles.label}>
+          <label key={field.name} className={styles.fieldLabel}>
             {field.label}
             {field.kind === "textarea" ? (
               <textarea

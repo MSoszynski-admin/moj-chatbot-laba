@@ -56,7 +56,7 @@ export function TriageForm() {
           if (!busy) run();
         }}
       >
-        <label className={styles.label}>
+        <label className={styles.fieldLabel}>
           Maile (najwyżej 10, oddzielone linią z samymi trzema myślnikami ---)
           <textarea
             className={styles.textarea}

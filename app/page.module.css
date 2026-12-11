@@ -611,3 +611,27 @@
 .table thead th {
   background: #8881;
 }
+
+.fieldLabel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.fieldLabel .textarea,
+.fieldLabel .input {
+  flex: none;
+  width: 100%;
+  font-weight: 400;
+}
+
+.result h3 {
+  margin: 16px 0 6px;
+  font-size: 15px;
+}
+
+.result h3:first-child {
+  margin-top: 0;
+}
