@@ -686,3 +686,7 @@
 .briefingList > li {
   min-width: 0;
 }
+
+.briefingContent a {
+  text-decoration: underline;
+}
