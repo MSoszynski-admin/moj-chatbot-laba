@@ -674,3 +674,15 @@
   font-size: 14px;
   opacity: 0.8;
 }
+
+.briefingContent {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.briefingList > li {
+  min-width: 0;
+}

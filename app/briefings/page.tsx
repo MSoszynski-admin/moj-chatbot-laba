@@ -17,8 +17,33 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={bad ? styles.statusBad : styles.status}>{status}</span>;
 }
 
+// Treść wpisu: zwykły tekst, a linia z samym adresem staje się klikalnym linkiem do artykułu.
+function Content({ text }: { text: string }) {
+  return (
+    <div className={styles.briefingContent}>
+      {text.split("\n").map((line, index) => {
+        const url = line.trim();
+        if (/^https?:\/\/\S+$/.test(url)) {
+          return (
+            <div key={index}>
+              {"   "}
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                otwórz artykuł
+              </a>
+            </div>
+          );
+        }
+        return <div key={index}>{line || "\u00a0"}</div>;
+      })}
+    </div>
+  );
+}
+
 function Item({ item }: { item: Briefing }) {
-  const firstLine = item.content.split("\n").find((line) => line.trim() && line.trim() !== "Podsumowanie") ?? "";
+  const firstLine =
+    item.content
+      .split("\n")
+      .find((line) => line.trim() && line.trim() !== "Podsumowanie" && !line.startsWith("Zdarzenie ")) ?? "";
   return (
     <li className={styles.card}>
       <details>
@@ -29,7 +54,7 @@ function Item({ item }: { item: Briefing }) {
           {item.event_id ? <span className={styles.small}>{item.event_id}</span> : null}
           <span className={styles.briefingPreview}>{firstLine.slice(0, 180)}</span>
         </summary>
-        <p className={styles.draft}>{item.content}</p>
+        <Content text={item.content} />
       </details>
     </li>
   );
