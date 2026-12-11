@@ -399,3 +399,97 @@ export function pobierzCzas(strefa = "Europe/Warsaw"): Czas | Blad {
     return blad(`Nie znam strefy czasowej „${strefa}”. Podaj ją w postaci Kontynent/Miasto, np. Europe/Lisbon.`);
   }
 }
+
+// ---------- 8. WIADOMOŚCI (Google News RSS, lekcja 9) ----------
+
+export type Wiadomosc = {
+  tytul: string;
+  serwis: string; // nazwa serwisu, który opublikował wiadomość
+  data: string; // data publikacji, czas polski
+  link: string; // adres dokładnie taki, jak w kanale RSS
+};
+
+export type Wiadomosci = {
+  temat: string;
+  wiadomosci: Wiadomosc[];
+  opis: string;
+  zrodlo: string;
+  pobrano: string;
+};
+
+const ZNAKI_XML: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+// Zamienia zapis z XML (np. &amp; albo &#39;) na zwykły tekst.
+function zwyklyTekst(xml: string): string {
+  return xml
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#(\d+);/g, (_, kod) => String.fromCodePoint(Number(kod)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, kod) => String.fromCodePoint(parseInt(kod, 16)))
+    .replace(/&(amp|lt|gt|quot|apos);/g, (_, nazwa) => ZNAKI_XML[nazwa])
+    .trim();
+}
+
+// Treść jednego pola wiadomości, np. <title>…</title>.
+function poleXml(wpis: string, nazwa: string): string {
+  // [^]*? = dowolne znaki (także nowe linie), aż do najbliższego zamknięcia pola.
+  const znalezione = wpis.match(new RegExp(`<${nazwa}[^>]*>([^]*?)</${nazwa}>`));
+  return znalezione ? zwyklyTekst(znalezione[1]) : "";
+}
+
+// Najnowsze wiadomości z ostatnich 7 dni na podany temat (domyślnie trzy).
+// Darmowy kanał RSS Google News: bez klucza i bez dodatkowych bibliotek.
+export async function pobierzWiadomosci(temat: string, ile = 3): Promise<Wiadomosci | Blad> {
+  const szukane = temat.trim();
+  if (!szukane) return blad("Podaj temat wiadomości.");
+
+  let xml: string;
+  try {
+    const odpowiedz = await fetch(
+      `https://news.google.com/rss/search?q=${encodeURIComponent(`${szukane} when:7d`)}&hl=pl&gl=PL&ceid=PL:pl`,
+      {
+        headers: { "User-Agent": "agent-kursowy/1.0 (projekt edukacyjny)", Accept: "application/rss+xml, application/xml" },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      },
+    );
+    if (!odpowiedz.ok) return blad("Źródło Google News nie odpowiada. Spróbuj za chwilę.");
+    xml = await odpowiedz.text();
+  } catch {
+    return blad("Źródło Google News nie odpowiada. Spróbuj za chwilę.");
+  }
+
+  try {
+    const wszystkie: (Wiadomosc & { czas: number })[] = [];
+    for (const [, wpis] of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+      const serwis = poleXml(wpis, "source");
+      const link = poleXml(wpis, "link");
+      const czas = Date.parse(poleXml(wpis, "pubDate"));
+      // Google News dopisuje do tytułu „ - Nazwa serwisu”. Serwis mamy osobno, więc ucinamy dopisek.
+      let tytul = poleXml(wpis, "title");
+      if (serwis && tytul.endsWith(` - ${serwis}`)) tytul = tytul.slice(0, -(serwis.length + 3)).trim();
+      if (!tytul || !/^https?:\/\//i.test(link) || Number.isNaN(czas)) continue;
+      wszystkie.push({
+        tytul,
+        serwis: serwis || "nieznany serwis",
+        data: new Date(czas).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw", dateStyle: "medium", timeStyle: "short" }),
+        link,
+        czas,
+      });
+    }
+
+    const wiadomosci: Wiadomosc[] = wszystkie
+      .sort((a, b) => b.czas - a.czas)
+      .slice(0, ile)
+      .map(({ tytul, serwis, data, link }) => ({ tytul, serwis, data, link }));
+    if (wiadomosci.length === 0) return blad(`Brak wiadomości z ostatnich 7 dni na temat „${szukane}”.`);
+
+    return {
+      temat: szukane,
+      wiadomosci,
+      opis: `Wiadomości na temat „${szukane}”: ${wiadomosci.map((wiadomosc) => wiadomosc.tytul).join("; ")}`,
+      zrodlo: "Google News",
+      pobrano: teraz(),
+    };
+  } catch {
+    return blad("Nie udało się odczytać wiadomości z Google News.");
+  }
+}

@@ -91,6 +91,7 @@ export function Workspace({
           <Link href="/dashboard">Asystent podróży</Link>
           <Link href="/misje">Misje</Link>
           <Link href="/email-triage">Triage</Link>
+          <Link href="/briefings">Briefingi</Link>
         </nav>
 
         {logoutFailed && (

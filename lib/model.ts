@@ -37,3 +37,13 @@ export function chatModel() {
 export function webSearchTool(maxResults = 5) {
   return openrouterProvider().tools.webSearch({ maxResults, engine: "native" });
 }
+
+// Model porannego briefingu (lekcja 9). Briefing powstaje codziennie, więc wystarczy tańszy model:
+// zmienna OPENROUTER_BRIEFING_MODEL, a bez niej model agenta.
+export function briefingModelId(): string {
+  return process.env.OPENROUTER_BRIEFING_MODEL?.trim() || agentModelId();
+}
+
+export function briefingModel() {
+  return openrouterProvider().chat(briefingModelId());
+}
